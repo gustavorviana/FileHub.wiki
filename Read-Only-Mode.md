@@ -30,7 +30,6 @@ ro.SetBytes(bytes);        // FileHubException
 ro.Delete();               // FileHubException
 ro.Rename("x.txt");        // FileHubException
 ro.MoveTo(dir, "x.txt");   // FileHubException
-ro.SetLastWriteTime(DateTime.UtcNow); // FileHubException
 // CopyTo is OK — reading is allowed
 ```
 
@@ -45,7 +44,6 @@ ro.DeleteIfExists("x");    // FileHubException
 ro.Rename("x");            // FileHubException
 ro.MoveTo(other, "x");     // FileHubException
 ro.CopyTo(other, "x");     // FileHubException
-ro.SetLastWriteTime(...);  // FileHubException
 ```
 
 Reads (listing, opening, reading content) always succeed.

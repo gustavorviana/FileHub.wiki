@@ -63,9 +63,11 @@ services.AddFileHub(new MemoryFileHub());
 
 ## Named hubs
 
-When you need **multiple hubs** side by side, register them through `AddNamedFileHubs`. The `configure` callback receives a `NamedFileHubsBuilder` — you add hubs on it, and the extension calls `Build()` before handing the resulting `INamedFileHubs` back as a singleton. **The registry is immutable after `AddNamedFileHubs` returns** — there is no way to register or remove hubs later. They are **not** exposed as keyed DI services.
+When you need **multiple hubs** side by side, register them through `AddNamedFileHubs`. The `configure` callback receives a `NamedFileHubsServiceBuilder` — you add entries on it (prebuilt instances or factories with a `ServiceLifetime`), and the extension wires up an `INamedFileHubs` registry for you. Hubs are **not** exposed as keyed DI services — access is only through `INamedFileHubs`.
 
-### Register
+The registry itself is registered as **scoped**, so scoped and transient hubs honour `IServiceScope` boundaries; singleton hubs are cached once at the root.
+
+### Register prebuilt singletons
 
 ```csharp
 services.AddNamedFileHubs(builder =>
@@ -83,6 +85,89 @@ services.AddNamedFileHubs(builder => builder
     .Register("logs",    new LocalFileHub(@"C:\logs")));
 ```
 
+### Register a factory with a lifetime
+
+The `Register(name, factory, lifetime)` overload accepts a `Func<IServiceProvider, IFileHub>` and a `ServiceLifetime`. The factory's `IServiceProvider` is the **current scope's provider** (or the root provider for singletons), so hub construction can pull other services.
+
+```csharp
+services.AddNamedFileHubs(builder =>
+{
+    // Singleton (default): factory runs once; instance shared across scopes.
+    builder.Register(
+        "reports",
+        _ => new MemoryFileHub(),
+        ServiceLifetime.Singleton);
+
+    // Scoped: factory runs once per IServiceScope; reuse within the scope.
+    builder.Register(
+        "tenant",
+        sp => new LocalFileHub($@"C:\tenants\{sp.GetRequiredService<ITenantContext>().Id}"),
+        ServiceLifetime.Scoped);
+
+    // Transient: factory runs on every GetByName call.
+    builder.Register(
+        "ephemeral",
+        _ => new MemoryFileHub(),
+        ServiceLifetime.Transient);
+});
+```
+
+If you omit the lifetime argument, it defaults to `ServiceLifetime.Singleton`.
+
+### Per-tenant named hub
+
+A scoped `ITenantContext` typically gets populated per request (middleware, filters, etc.). Combine it with a scoped hub entry to get a tenant-aware hub per request:
+
+```csharp
+services.AddScoped<ITenantContext, HttpTenantContext>();
+
+services.AddNamedFileHubs(builder => builder.Register(
+    "tenant",
+    sp =>
+    {
+        var tenant = sp.GetRequiredService<ITenantContext>().Id;
+        return new LocalFileHub($@"C:\tenants\{tenant}");
+    },
+    ServiceLifetime.Scoped));
+```
+
+```csharp
+public class UploadsController(INamedFileHubs hubs)
+{
+    public IActionResult Put(string name)
+    {
+        // Inside the request scope — returns the hub for this tenant.
+        var hub = hubs.GetByName("tenant")!;
+        hub.Root.CreateFile(name);
+        return Ok();
+    }
+}
+```
+
+Two different request scopes → two different hub instances (each pointing at its own tenant path). Within a single scope, `GetByName("tenant")` always returns the same cached instance.
+
+### Construct hubs from other services at startup
+
+When the **setup** (not the per-request state) needs values from DI — e.g. reading `IOptions<T>` once — use the overload that accepts an `IServiceProvider` up front. You can still combine it with factory+lifetime inside:
+
+```csharp
+services.AddNamedFileHubs((sp, builder) =>
+{
+    var opts = sp.GetRequiredService<IOptions<StorageOptions>>().Value;
+
+    builder.Register("reports", new LocalFileHub(opts.ReportsPath));
+
+    builder.Register(
+        "tenant",
+        innerSp => new LocalFileHub(Path.Combine(
+            opts.TenantsRoot,
+            innerSp.GetRequiredService<ITenantContext>().Id)),
+        ServiceLifetime.Scoped);
+});
+```
+
+The outer `sp` is the root provider (evaluated once, at registry build time). The `innerSp` in a factory is the current scope's provider (evaluated on every lookup).
+
 ### Inject the registry and look hubs up
 
 ```csharp
@@ -99,8 +184,6 @@ public class JobRunner(INamedFileHubs hubs)
 }
 ```
 
-### Get the root directly
-
 `GetRootByName` is a shortcut when you only need the root:
 
 ```csharp
@@ -108,9 +191,20 @@ var archive = hubs.GetRootByName("reports");  // FileDirectory or null
 archive?.CreateFile("summary.pdf");
 ```
 
+### Behavior
+
+- **Registry is scoped.** `INamedFileHubs` should be injected into scoped or transient consumers. Injecting it into a singleton captures a specific scope — don't do that (MS DI's scope validation will flag it).
+- **Per-entry lifetime honoured.** Singleton hubs are created once at the root and shared; scoped hubs are cached on the registry instance for the current scope; transient hubs are created on every `GetByName` call.
+- **Disposal is managed.** Scoped hubs that implement `IDisposable` are disposed when the scope ends. Singleton hubs are disposed when the root container is disposed. Transient hubs are **not tracked** — callers own disposal.
+- **Immutable after `AddNamedFileHubs` returns.** No mutation methods on `INamedFileHubs`; the entry table is fixed.
+- **Returns null** when the name is unknown, null, or empty — `GetByName` never throws.
+- **Case-insensitive** name matching (ordinal ignore case).
+- **Later registration wins** on the builder — registering the same name twice keeps the last entry.
+- **No keyed DI entries are created.** `provider.GetRequiredKeyedService<IFileHub>("reports")` will throw. This is deliberate — named hubs are only reachable through `INamedFileHubs`, which keeps the storage catalogue explicit.
+
 ### Use the builder without DI
 
-`NamedFileHubsBuilder` lives in the core `FileHub` assembly and can be used standalone. Call `Build()` to produce the immutable `NamedFileHubs`:
+The core `NamedFileHubsBuilder` (from the `FileHub` assembly) is standalone — no DI reference — and only supports prebuilt instances. Call `Build()` to produce the immutable `NamedFileHubs`:
 
 ```csharp
 INamedFileHubs hubs = new NamedFileHubsBuilder()
@@ -121,26 +215,7 @@ INamedFileHubs hubs = new NamedFileHubsBuilder()
 var root = hubs.GetRootByName("reports");
 ```
 
-### Construct hubs from other services
-
-When a hub depends on something resolved from DI (e.g. `IOptions<T>`), use the overload that accepts an `IServiceProvider`:
-
-```csharp
-services.AddNamedFileHubs((sp, builder) =>
-{
-    var opts = sp.GetRequiredService<IOptions<StorageOptions>>().Value;
-    builder.Register("reports", new LocalFileHub(opts.ReportsPath));
-    builder.Register("logs",    new LocalFileHub(opts.LogsPath));
-});
-```
-
-### Behavior
-
-- **Immutable after build.** `INamedFileHubs` has no mutation methods. You must have every hub ready when `AddNamedFileHubs` runs.
-- **Returns null** when the name is unknown, null, or empty — never throws on lookup.
-- **Case-insensitive** name matching (ordinal ignore case).
-- **Later registration wins** on the builder — registering the same name twice keeps the last hub in the built registry.
-- **No keyed DI entries are created.** `provider.GetRequiredKeyedService<IFileHub>("reports")` will throw.
+This standalone builder has no factory/lifetime overloads — use `AddNamedFileHubs` with `NamedFileHubsServiceBuilder` when you need those.
 
 ## Patterns
 
@@ -157,12 +232,14 @@ else
 
 Production code depending on `IFileHub` is unchanged.
 
-### Per-tenant hub via `IServiceProvider`
+### Per-tenant single hub via `IServiceProvider`
+
+If you only need *one* tenant-aware hub (no named registry), scope it on `AddFileHub` directly:
 
 ```csharp
 services.AddFileHub(sp =>
 {
-    var tenant = sp.GetRequiredService<ITenantContext>().TenantId;
+    var tenant = sp.GetRequiredService<ITenantContext>().Id;
     return new LocalFileHub($@"C:\tenants\{tenant}");
 }, ServiceLifetime.Scoped);
 ```
@@ -208,4 +285,4 @@ public class Mover(INamedFileHubs hubs)
 - **Do not register named hubs as keyed DI services.** Named hubs are only reachable via `INamedFileHubs`. This is deliberate — it keeps the storage catalogue explicit and prevents random code from pulling a specific hub through `FromKeyedServices`.
 - No options pattern is provided — you pass the hub or factory directly, keeping the DI package free of driver-specific configuration.
 - No assembly-scanning magic — only the factory you pass in runs.
-- No built-in disposal wiring — the factory-created hub is owned by the container (default behavior: disposed when the container is disposed, assuming the hub implements `IDisposable`).
+- No tracking for transient named hubs — callers are responsible for disposing them. Scoped and singleton named hubs are disposed with the scope / container.

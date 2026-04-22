@@ -30,7 +30,6 @@ public abstract class FileDirectory : FileSystemEntry
     public abstract FileDirectory Rename(string newName);
     public abstract FileDirectory MoveTo(FileDirectory directory, string name);
     public abstract FileDirectory CopyTo(FileDirectory directory, string name);
-    public abstract void   SetLastWriteTime(DateTime date);
 
     // --- Sync convenience ---
     public FileEntry     CreateFile(string name, bool overwrite);
@@ -55,7 +54,6 @@ public abstract class FileDirectory : FileSystemEntry
     public virtual Task<FileDirectory> RenameAsync(string newName, CancellationToken ct = default);
     public virtual Task<FileDirectory> MoveToAsync(FileDirectory directory, string name, CancellationToken ct = default);
     public virtual Task<FileDirectory> CopyToAsync(FileDirectory directory, string name, CancellationToken ct = default);
-    public virtual Task                SetLastWriteTimeAsync(DateTime date, CancellationToken ct = default);
 
     // net8.0:
     public virtual IAsyncEnumerable<FileEntry>     GetFilesAsync(

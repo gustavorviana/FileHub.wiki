@@ -17,7 +17,6 @@ public abstract class FileEntry : FileSystemEntry
     public abstract void   Delete();
     public abstract FileEntry Rename(string newName);
     public abstract FileEntry MoveTo(FileDirectory directory, string name);
-    public abstract void   SetLastWriteTime(DateTime date);
 
     // --- sync convenience ---
     public string ReadAllText();
@@ -43,7 +42,6 @@ public abstract class FileEntry : FileSystemEntry
     public virtual Task<FileEntry> CopyToAsync(FileDirectory directory, string name, CancellationToken ct = default);
     public virtual Task<FileEntry> MoveToAsync(FileDirectory directory, string name, CancellationToken ct = default);
     public virtual Task<FileEntry> RenameAsync(string newName, CancellationToken ct = default);
-    public virtual Task           SetLastWriteTimeAsync(DateTime date, CancellationToken ct = default);
 }
 ```
 
@@ -199,12 +197,7 @@ src.CopyTo(mem.Root, "report.pdf"); // disk → memory
 
 ## Timestamps
 
-```csharp
-file.SetLastWriteTime(DateTime.UtcNow);
-await file.SetLastWriteTimeAsync(DateTime.UtcNow, cancellationToken);
-```
-
-The Oracle driver stores this on an object metadata tag (`_changedAt`); Memory stores it in the in-memory record; Local delegates to `File.SetLastWriteTimeUtc`.
+`CreationTimeUtc` and `LastWriteTimeUtc` are read-only. Each driver updates `LastWriteTimeUtc` automatically on every write: Local delegates to the OS timestamp, Memory stamps the in-memory record on `Write`, OCI refreshes the `_changedAt` metadata tag on every `PutObject`.
 
 ## Checking for URL access
 

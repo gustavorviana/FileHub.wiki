@@ -109,7 +109,6 @@ f.MoveTo(otherDir, "b.txt");
 f.CopyTo("b-copy.txt");
 f.CopyTo(otherDir, "b.txt");
 f.Delete();
-f.SetLastWriteTime(DateTime.UtcNow);
 
 Console.WriteLine(f.Name);
 Console.WriteLine(f.Extension);
@@ -135,7 +134,6 @@ d.Rename("logs-old");
 d.MoveTo(other, "logs");
 d.CopyTo(other, "logs-copy");
 d.Delete();         // recursive
-d.SetLastWriteTime(DateTime.UtcNow);
 
 // --- Async ---
 await f.ReadAllTextAsync();

@@ -114,8 +114,8 @@ var copied   = await report.CopyToAsync(hub.Root.OpenDirectory("backup", createI
 var archive = hub.Root.CreateDirectory("archive");
 archive.CreateFile("log.txt").SetText("archived");
 
-// Timestamps — LastWriteTime is stored as an OPC metadata tag (_changedAt)
-report.SetLastWriteTime(DateTime.UtcNow);
+// Timestamps — LastWriteTimeUtc is read-only and is refreshed automatically
+// on every write (stored as an OPC metadata tag `_changedAt`).
 ```
 
 ## Signed and public URLs

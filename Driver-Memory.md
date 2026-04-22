@@ -122,4 +122,3 @@ using (var r = f.GetReadStream()) { ... }
 ## What it does NOT implement
 
 - `IUrlAccessible` — in-process only, no URL
-- Real last-write-time persistence — `SetLastWriteTime` on a directory is a no-op (files do store it)

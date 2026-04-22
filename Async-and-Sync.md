@@ -37,7 +37,6 @@ For in-process drivers (`Local`, `Memory`), an async call is essentially a wrapp
 | `SetText(content, enc)` | `SetTextAsync(content, enc, ct)` |
 | `SetBytes(buffer)` | `SetBytesAsync(buffer, ct)` |
 | `CopyToStream(dest)` | `CopyToStreamAsync(dest, ct)` |
-| `SetLastWriteTime(date)` | `SetLastWriteTimeAsync(date, ct)` |
 | `Exists()` | `ExistsAsync(ct)` |
 
 ## Streaming listing on net8.0

@@ -63,7 +63,6 @@ public class MyDirectory : FileDirectory
     public override FileDirectory Rename(string newName) { ThrowIfReadOnly(); /* ... */ }
     public override FileDirectory MoveTo(FileDirectory dir, string name) { ThrowIfReadOnly(); /* ... */ }
     public override FileDirectory CopyTo(FileDirectory dir, string name) { /* ... */ }
-    public override void SetLastWriteTime(DateTime date) { ThrowIfReadOnly(); /* ... */ }
 }
 
 public class MyFile : FileEntry
@@ -84,7 +83,6 @@ public class MyFile : FileEntry
     public override void Delete() { ThrowIfReadOnly(); /* ... */ }
     public override FileEntry Rename(string newName) { ThrowIfReadOnly(); /* ... */ }
     public override FileEntry MoveTo(FileDirectory dir, string name) { ThrowIfReadOnly(); /* ... */ }
-    public override void SetLastWriteTime(DateTime date) { ThrowIfReadOnly(); /* ... */ }
 }
 ```
 
