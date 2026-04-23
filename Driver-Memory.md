@@ -1,111 +1,61 @@
 # Driver: Memory (in-process)
 
-Stores files and directories in process memory using `Dictionary<string, ...>` + `MemoryStream`. Ships in the core `FileHub` package. Mainly useful for unit tests.
+In-memory storage backed by `Dictionary<string, ...>` + `MemoryStream`. Ships in the core `FileHub` package. Primary use case: tests.
 
 ```csharp
 using FileHub.Memory;
 
-var hub = new MemoryFileHub();
+var hub = new MemoryFileHub();          // Root.Name = "root"
+var hub = new MemoryFileHub("mnt");     // Root.Name = "mnt"
 ```
 
-## Constructors
-
-### `MemoryFileHub(string rootName = "root")`
+The `DirectoryPathMode` overload is accepted for symmetry with cloud drivers but has no practical effect — intermediate directories always materialise in the dictionary hierarchy.
 
 ```csharp
-var hub = new MemoryFileHub();        // Root.Name = "root", Root.Path = "root"
-var hub = new MemoryFileHub("mnt");   // Root.Name = "mnt"
+var hub = new MemoryFileHub("mnt", DirectoryPathMode.Direct);  // same as default
 ```
-
-The root exists from the moment the hub is created. No path is written anywhere.
 
 ## Interface
 
 ```csharp
 public interface IMemoryFileHub : IFileHub { }
-public class MemoryFileHub : IMemoryFileHub { ... }
+public class    MemoryFileHub : IMemoryFileHub { ... }
 ```
 
 ## Swap in for tests
-
-Production code depending on `IFileHub` (or any driver contract) works unchanged when given a `MemoryFileHub`:
 
 ```csharp
 public class ReportService(IFileHub hub) { ... }
 
 // in a test
 var hub = new MemoryFileHub();
-var service = new ReportService(hub);
-service.Save("report.pdf", body);
+var svc = new ReportService(hub);
+svc.Save("report.pdf", body);
 
-// assert on the in-memory state
-var written = hub.Root.OpenFile("report.pdf").ReadAllText();
-Assert.Equal(body, written);
+Assert.Equal(body, hub.Root.OpenFile("report.pdf").ReadAllText());
 ```
 
-## Everything you can do
+More patterns: [Testing](Testing).
 
-The public API is identical to every other driver — see [FileDirectory](API-FileDirectory) and [FileEntry](API-FileEntry) for the full surface. Below is the Memory-specific behavior.
+## Name matching
 
-```csharp
-var hub = new MemoryFileHub("fs");
+`GetFiles` / `GetDirectories` understand:
 
-var settings = hub.Root.CreateFile("settings.json");
-settings.SetText("{\"env\":\"test\"}");
-
-Console.WriteLine(settings.Path);   // "fs/settings.json"  (or "fs\settings.json" on Windows)
-
-var logs = hub.Root.CreateDirectory("logs");
-logs.CreateFile("app.log").SetText("boot");
-
-foreach (var f in hub.Root.GetFiles("*.json"))
-    Console.WriteLine(f.Name);
-
-// All async methods available — execute synchronously under the hood
-var async = await hub.Root.CreateFileAsync("async.txt", ct);
-await async.SetTextAsync("hi", cancellationToken: ct);
-```
-
-## Name matching (wildcards)
-
-`GetFiles` / `GetDirectories` support:
-
-| Pattern | Behavior |
+| Pattern | Behaviour |
 |---|---|
-| `*` or `*.*` | everything |
-| `*suffix` | ends-with, case-insensitive |
-| `prefix*` | starts-with, case-insensitive |
-| exact name | returns only items whose name matches exactly |
+| `*`, `*.*` | everything |
+| `*suffix` | ends-with (case-insensitive) |
+| `prefix*` | starts-with (case-insensitive) |
+| `name` (exact) | strict equality |
 
-```csharp
-hub.Root.GetFiles("*.log");    // ends-with ".log"
-hub.Root.GetFiles("app*");     // starts-with "app"
-hub.Root.GetFiles("report.pdf"); // exact match
-```
-
-(Contrast with the Local driver, which forwards the pattern to `DirectoryInfo.GetFiles` and therefore supports full Windows globbing.)
-
-## State lifecycle
-
-- Everything lives in process memory. Nothing is persisted.
-- Two `MemoryFileHub` instances are independent — no shared state.
-- Deleting a directory **clears** its collections and disposes the backing object. Existing `FileEntry` / `FileDirectory` references held by callers still exist in memory but `Exists()` returns `false`.
-- `Rename` on a directory disposes the old `MemoryDirectory` instance and returns a new one. Hold on to the returned reference.
-
-```csharp
-var logs = hub.Root.CreateDirectory("logs");
-var renamed = logs.Rename("logs-v2");
-
-renamed.Exists(); // true
-logs.Exists();    // false  ← old instance is dead
-```
+Local uses `DirectoryInfo.GetFiles` globbing — more expressive, but different. Write tests to match the driver you ship against.
 
 ## Stream semantics
 
-`MemoryFile` uses a private per-file `MemoryStream` shared between reads and writes, wrapped in `NonDisposableMemoryStream` so disposing a returned stream does not destroy the file's storage. It also tracks concurrent open streams:
+`MemoryFile` shares one `MemoryStream` between reads and writes, wrapped so callers' `Dispose` doesn't destroy the storage. Concurrent-access rules:
 
-- While a write stream is open, no other stream (read or write) can be opened — attempts throw
-- Multiple concurrent read streams are permitted
+- While a write stream is open, no other stream can be opened (throws).
+- Multiple concurrent read streams are allowed.
 
 ```csharp
 var f = hub.Root.CreateFile("a.txt");
@@ -114,11 +64,15 @@ using (var w = f.GetWriteStream())
     w.Write(bytes, 0, bytes.Length);
     // f.GetReadStream() here would throw — write lock held
 }
-
-// After the write stream is disposed, reads are allowed again:
-using (var r = f.GetReadStream()) { ... }
+using (var r = f.GetReadStream()) { /* ok */ }
 ```
 
-## What it does NOT implement
+## Lifecycle notes
 
-- `IUrlAccessible` — in-process only, no URL
+- Everything lives in process memory; nothing persists. Two hubs are independent.
+- `Delete()` clears collections and disposes the backing object — callers holding the old reference will see `Exists()` return `false`.
+- `Rename` on a directory disposes the old instance and returns a new one. Keep the returned reference.
+
+## Does not implement
+
+- `IUrlAccessible` — in-process only, no URL.

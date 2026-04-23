@@ -1,193 +1,125 @@
 # Quick Start
 
-A tour of the API in one page. Every snippet runs against the `LocalFileHub`, but works identically on any other driver.
+## Install
 
-## 1. Create a hub
+```bash
+dotnet add package FileHub                      # core (Local + Memory)
+dotnet add package FileHub.DependencyInjection  # MS.Extensions.DI helpers
+dotnet add package FileHub.OracleObjectStorage  # OCI driver
+```
+
+Targets `netstandard2.0;net8.0`. Core has zero external dependencies.
+
+## Create a hub
 
 ```csharp
 using FileHub.Local;
 
 var hub = new LocalFileHub(@"C:\data");
-// "C:\data" is the sandbox root. Nothing outside is reachable.
+// hub.Root is the sandbox. Nothing outside C:\data is reachable.
 ```
 
-`hub.Root` is a `FileDirectory`. It is the only entry point — every file, every subdirectory, every listing comes from walking this root.
+`Root` is a [`FileDirectory`](API#filedirectory) — everything else is reached from here.
 
-## 2. Write a file
+## Files
 
 ```csharp
+// Create
 var file = hub.Root.CreateFile("hello.txt");
-file.SetText("Hello, world!");
-```
+file.SetText("hi");
 
-Write binary content:
+// Read
+var text  = hub.Root.OpenFile("hello.txt").ReadAllText();
+var bytes = hub.Root.OpenFile("payload.dat").ReadAllBytes();
 
-```csharp
-var bin = hub.Root.CreateFile("payload.dat");
-bin.SetBytes(new byte[] { 0x01, 0x02, 0x03 });
-```
-
-Or stream:
-
-```csharp
+// Streams
 using var write = hub.Root.CreateFile("big.log").GetWriteStream();
-await write.WriteAsync(buffer);
+using var read  = hub.Root.OpenFile("big.log").GetReadStream();
+
+// Non-throwing open
+if (hub.Root.TryOpenFile("maybe.txt", out var f)) { /* ... */ }
+
+// Open-or-create
+var cfg = hub.Root.OpenFile("config.json", createIfNotExists: true);
 ```
 
-## 3. Read a file
+## Directories
 
 ```csharp
-var file = hub.Root.OpenFile("hello.txt");
+// Single segment
+var logs = hub.Root.CreateDirectory("logs");
 
-string text  = file.ReadAllText();
-byte[] bytes = file.ReadAllBytes();
+// Nested path — works on every driver
+var target = hub.Root.CreateDirectory("2026/01/invoices");
 
-using var stream = file.GetReadStream();
+// Non-throwing open
+if (hub.Root.TryOpenDirectory("2026/01", out var jan)) { /* ... */ }
 ```
 
-`OpenFile` throws `FileNotFoundException` if missing. Use `TryOpenFile` for a non-throwing variant:
+See [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) for the cost trade-off on cloud drivers.
+
+## List, rename, move, copy, delete
 
 ```csharp
-if (hub.Root.TryOpenFile("maybe.txt", out var file))
-    Console.WriteLine(file.ReadAllText());
-```
-
-Or open-or-create in one call:
-
-```csharp
-var file = hub.Root.OpenFile("config.json", createIfNotExists: true);
-```
-
-## 4. List files and subdirectories
-
-```csharp
-foreach (var f in hub.Root.GetFiles())
-    Console.WriteLine(f.Name);
-
 foreach (var f in hub.Root.GetFiles("*.log"))
     Console.WriteLine($"{f.Name}: {f.Length} bytes");
 
-foreach (var d in hub.Root.GetDirectories())
-    Console.WriteLine(d.Path);
+var file = hub.Root.OpenFile("report.pdf");
+
+file.Rename("report-final.pdf");
+file.MoveTo(hub.Root.CreateDirectory("archive"), "report-final.pdf");
+file.CopyTo("report-final.copy.pdf");
+file.Delete();
+
+hub.Root.DeleteIfExists("maybe.txt");
+hub.Root.OpenDirectory("old").Delete();  // recursive
 ```
 
-On `net8.0`, the async versions yield one item at a time:
+Pagination options and caveats: [Usage → Pagination](Usage#pagination).
+
+## Async
+
+Every sync method has an async sibling with a `CancellationToken`:
+
+```csharp
+var file = await hub.Root.CreateFileAsync("data.json", ct);
+await file.SetTextAsync("{}", cancellationToken: ct);
+var json = await file.ReadAllTextAsync(ct);
+```
+
+On `net8.0`, async listing yields one item at a time:
 
 ```csharp
 await foreach (var f in hub.Root.GetFilesAsync("*.log"))
     Console.WriteLine(f.Name);
 ```
 
-## 5. Subdirectories
+## Read-only wrapping
 
 ```csharp
-var logs    = hub.Root.CreateDirectory("logs");
-var archive = logs.CreateDirectory("2026");
+var ro = hub.Root.OpenDirectory("config").AsReadOnly();
 
-var log = archive.CreateFile("app.log");
-log.SetText("log entry");
+ro.OpenFile("settings.json").ReadAllText();  // OK
+ro.CreateFile("new.txt");                    // FileHubException
 ```
 
-Open-or-create the same way:
+## Swap drivers
+
+Consumer code depends on `IFileHub` / `FileDirectory` — the driver is a constructor detail:
 
 ```csharp
-var uploads = hub.Root.OpenDirectory("uploads", createIfNotExists: true);
-```
-
-## 6. Rename, move, copy
-
-```csharp
-var file = hub.Root.OpenFile("report.pdf");
-
-file.Rename("report-final.pdf");
-
-var archive = hub.Root.CreateDirectory("archive");
-file.MoveTo(archive, "report-final.pdf");
-
-var copy = file.CopyTo("report-final-backup.pdf"); // same directory
-var copy2 = file.CopyTo(archive, "report-final-v2.pdf"); // other directory
-```
-
-Directories support the same operations:
-
-```csharp
-var logs = hub.Root.OpenDirectory("logs");
-logs.Rename("logs-archive");
-logs.MoveTo(hub.Root.OpenDirectory("backup", createIfNotExists: true), "logs-archive");
-logs.CopyTo(hub.Root, "logs-copy");
-```
-
-## 7. Delete
-
-```csharp
-hub.Root.OpenFile("obsolete.txt").Delete();
-
-hub.Root.Delete("stale.txt"); // by name
-hub.Root.DeleteIfExists("maybe.txt"); // no exception if absent
-
-hub.Root.OpenDirectory("old").Delete(); // recursive
-```
-
-## 8. Async everywhere
-
-Every sync method has an async sibling that takes an optional `CancellationToken`:
-
-```csharp
-var file = await hub.Root.CreateFileAsync("data.json");
-await file.SetTextAsync("{\"ok\":true}");
-
-string json = await file.ReadAllTextAsync();
-
-await file.DeleteAsync();
-```
-
-Details in [Async and Sync](Async-and-Sync).
-
-## 9. Read-only wrapping
-
-```csharp
-var config = hub.Root.OpenDirectory("config");
-var ro = config.AsReadOnly();
-
-var settings = ro.OpenFile("settings.json");
-string json = settings.ReadAllText(); // OK
-
-ro.CreateFile("new.txt");          // FileHubException
-settings.SetText("changed");       // FileHubException
-```
-
-Details in [Read-Only Mode](Read-Only-Mode).
-
-## 10. Sandbox protection
-
-```csharp
-hub.Root.CreateFile("file.txt");           // OK
-hub.Root.OpenDirectory("subfolder");       // OK
-
-hub.Root.OpenDirectory("../../Windows");   // FileHubException (".." is blocked)
-hub.Root.CreateFile("../escape.txt");      // ArgumentException ("/" is not a valid file name char)
-```
-
-Details in [Sandbox and Path Security](Sandbox-and-Path-Security).
-
-## 11. Swap drivers without touching consumer code
-
-```csharp
-IFileHub hub = environment == "test"
+IFileHub hub = isTest
     ? new MemoryFileHub()
     : new LocalFileHub(@"C:\data");
 
-// Any function that accepts IFileHub or FileDirectory works with both.
-void WriteReport(FileDirectory dir, string content)
-{
-    var file = dir.CreateFile("report.txt");
-    file.SetText(content);
-}
+void WriteReport(FileDirectory dir, string body)
+    => dir.CreateFile("report.txt").SetText(body);
 
-WriteReport(hub.Root, "first report");
+WriteReport(hub.Root, "hello");
 ```
 
 ## Next
 
-- [FileDirectory](API-FileDirectory) and [FileEntry](API-FileEntry) — full method reference
-- [Driver-Local](Driver-Local), [Driver-Memory](Driver-Memory), [Driver-Oracle-Object-Storage](Driver-Oracle-Object-Storage)
+- [API reference](API) — every type in one page
+- [Dependency injection](Dependency-Injection) — `AddFileHub` + named hubs + tenant scoping
+- [Driver: Oracle Object Storage](Driver-Oracle-Object-Storage) — cloud-specific setup and cost tuning

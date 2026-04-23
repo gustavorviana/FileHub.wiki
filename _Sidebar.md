@@ -1,28 +1,17 @@
 ### [Home](Home)
 
-**Getting Started**
-- [Installation](Installation)
+**Start**
 - [Quick Start](Quick-Start)
-
-**API reference**
-- [IFileHub](API-IFileHub)
-- [FileSystemEntry](API-FileSystemEntry)
-- [FileEntry](API-FileEntry)
-- [FileDirectory](API-FileDirectory)
-- [IUrlAccessible](API-IUrlAccessible)
-- [FileHubException](API-FileHubException)
+- [API reference](API)
 
 **Drivers**
 - [Local](Driver-Local)
 - [Memory](Driver-Memory)
 - [Oracle Object Storage](Driver-Oracle-Object-Storage)
-- [Custom Drivers](Custom-Drivers)
+- [Custom drivers](Custom-Drivers)
 
 **Topics**
-- [Async and Sync](Async-and-Sync)
-- [Listing and Pagination](Listing-And-Pagination)
-- [Streams and Encoding](Streams-and-Encoding)
-- [Read-Only Mode](Read-Only-Mode)
-- [Sandbox and Path Security](Sandbox-and-Path-Security)
-- [Dependency Injection](Dependency-Injection)
+- [Usage patterns](Usage)
+- [Security](Security)
+- [Dependency injection](Dependency-Injection)
 - [Testing](Testing)

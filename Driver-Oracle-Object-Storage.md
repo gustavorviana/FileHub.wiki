@@ -1,213 +1,125 @@
 # Driver: Oracle Object Storage
 
-Driver for Oracle Cloud Infrastructure (OCI) Object Storage. Distributed as a separate package:
-
-A FileHub instance is **scoped to a single bucket**. An optional root path narrows visibility to objects under a given prefix, turning a sub-folder of the bucket into a sandbox.
-
-## Factory methods
-
-### `FromConfigFile` — using `~/.oci/config`
+Driver for Oracle Cloud Infrastructure (OCI) Object Storage. Ships in the `FileHub.OracleObjectStorage` package. A hub instance is scoped to a **single bucket**; an optional root path narrows visibility to a prefix.
 
 ```csharp
 using FileHub.OracleObjectStorage;
 
-var hub = OracleObjectStorageFileHub.FromConfigFile(
-    bucketName: "reports",
+using var hub = OracleObjectStorageFileHub.FromConfigFile(
     rootPath:   "archive/2026",
-    configFilePath: null,     // null = default (~/.oci/config)
-    profile:    "DEFAULT");
+    bucketName: "reports");
 ```
 
-Reads the region id from the profile.
+Always `using` or register as a singleton — the hub owns the SDK HTTP client by default.
 
-### `FromProvider` — explicit authentication provider
+## Factories
+
+| Factory | Use |
+|---|---|
+| `FromConfigFile(rootPath, bucketName, configFilePath?, profile?, pathMode?)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
+| `FromProvider(rootPath, bucketName, IAuthenticationDetailsProvider, regionId, pathMode?)` | Explicit provider — instance/resource principals, custom auth. |
+| `FromClient(bucketName, rootPath, ObjectStorageClient, regionId, namespace, pathMode?)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
+
+All factories default `pathMode` to `DirectoryPathMode.Direct` (see below).
 
 ```csharp
-using Oci.Common.Auth;
-
-IAuthenticationDetailsProvider provider =
-    new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build();
-
 var hub = OracleObjectStorageFileHub.FromProvider(
-    bucketName: "reports",
     rootPath:   "",
-    provider:   provider,
+    bucketName: "reports",
+    provider:   new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
     regionId:   "sa-saopaulo-1");
 ```
-
-Use this for instance principal auth (workloads running on OCI compute), resource principal auth, or any custom provider.
-
-### `FromClient` — reuse an existing `ObjectStorageClient`
-
-```csharp
-using Oci.ObjectstorageService;
-
-var sdkClient = new ObjectStorageClient(provider, new ClientConfiguration());
-
-var hub = OracleObjectStorageFileHub.FromClient(
-    bucketName: "reports",
-    rootPath:   "",
-    client:     sdkClient,
-    regionId:   "sa-saopaulo-1",
-    @namespace: "mynamespace");
-```
-
-The caller retains ownership of `sdkClient`. Disposing the hub does **not** dispose it.
 
 ## Interface
 
 ```csharp
 public interface IOracleObjectStorageFileHub : IFileHub { }
-
 public sealed class OracleObjectStorageFileHub
     : IOracleObjectStorageFileHub, IDisposable { ... }
 ```
 
-Always wrap in `using` or register as a singleton in DI — it owns the OCI HTTP client in the default factories.
+## Bucket → filesystem mapping
 
-```csharp
-using var hub = OracleObjectStorageFileHub.FromConfigFile("reports");
-```
+OCI is a flat key-value store; the driver overlays a tree on it:
 
-## ⚠️ Pagination warning
-
-The Oracle driver has **no native "skip N" primitive** — OCI paginates through a string cursor. Using an index-based offset (`GetFiles(offset: 5000, ...)`) forces the driver to iterate object-by-object through repeated `ListObjects` calls, which can blow up your API bill on large buckets.
-
-**For pagination, always use a named cursor:** `FileListOffset.FromName("last-seen-name")`. The cursor is pushed straight to OCI's `start` parameter and costs no extra round-trips.
-
-See [Listing and Pagination](Listing-And-Pagination) for the full breakdown.
-
-## Bucket-as-filesystem mapping
-
-OCI Object Storage is a flat key-value store. The driver overlays a directory hierarchy on top of it:
-
-| Concept | How it maps |
+| Concept | Mapping |
 |---|---|
-| Object name | Path under the root, using `/` separators |
-| Directory | Zero-byte marker object whose name ends with `/` and has content-type `application/x-directory` |
-| Listing a directory | `ListObjects` with `prefix` + `delimiter = "/"`; `objects` become files, `prefixes` become subdirectories |
-| Root prefix | Everything under `rootPath/` is visible; names outside it are sandboxed away |
+| Object name | Path under the root (`/` separators) |
+| Directory | Zero-byte marker with content-type `application/x-directory` and name ending in `/` |
+| Listing | `ListObjects` with prefix + `delimiter = "/"` — `objects` become files, `prefixes` become subdirectories |
+| Sandbox | Everything under `rootPath/` is visible; names outside it are rejected |
 
-This means a directory marker **exists as a real object** after you call `CreateDirectory`. Deleting an empty directory deletes that marker. Deleting a non-empty directory is a recursive operation — the driver enumerates and deletes each object.
+## Directory path mode
 
-## Everything you can do
+`CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`). The hub's `DirectoryPathMode` controls how many API calls that takes:
+
+| Mode | `CreateDirectory("a/b/c")` | `TryOpenDirectory("a/b/c")` | Default on |
+|---|---|---|---|
+| `Direct` | **1** `PUT` (leaf marker only) | **1** `HEAD` (+ optional 1 `LIST` on miss) | **OCI** |
+| `OpenIntermediates` | 3 `PUT`s + 3 `HEAD`s + up to 3 `LIST`s | 3 `HEAD`s + up to 3 `LIST`s | Local, Memory |
 
 ```csharp
-using var hub = OracleObjectStorageFileHub.FromConfigFile("reports", rootPath: "2026");
+// Default — 1 PUT
+hub.Root.CreateDirectory("2026/01/invoices");
 
-// Writes go through PutObject
-var report = hub.Root.CreateFile("january.pdf");
-await report.SetBytesAsync(pdfBytes, cancellationToken);
-
-// Reads stream a GetObject response
-await using var stream = await report.GetReadStreamAsync(cancellationToken);
-
-// List with a prefix pattern
-await foreach (var f in hub.Root.GetFilesAsync("january*"))
-    Console.WriteLine(f.Name);
-
-// Server-side rename/copy inside the same bucket
-var archived = report.Rename("january-final.pdf");
-var copied   = await report.CopyToAsync(hub.Root.OpenDirectory("backup", createIfNotExists: true), "january.pdf");
-
-// Subdirectories
-var archive = hub.Root.CreateDirectory("archive");
-archive.CreateFile("log.txt").SetText("archived");
-
-// Timestamps — LastWriteTimeUtc is read-only and is refreshed automatically
-// on every write (stored as an OPC metadata tag `_changedAt`).
+// Opt into intermediate markers if downstream tooling expects them
+var verbose = OracleObjectStorageFileHub.FromConfigFile(
+    rootPath:   "tenants/acme",
+    bucketName: "reports",
+    pathMode:   DirectoryPathMode.OpenIntermediates);
 ```
 
-## Signed and public URLs
+Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
 
-`OracleObjectStorageFile` implements `IUrlAccessible`:
+## ⚠️ Pagination
+
+OCI paginates through a **string cursor**, not a numeric offset. Index offsets force the driver to walk object-by-object — billed per `ListObjects` call.
+
+Use a named cursor for anything beyond the first ~1000 entries:
+
+```csharp
+hub.Root.GetFiles(offset: FileListOffset.FromName(lastSeen), limit: 100);
+```
+
+Full explanation in [Usage → Pagination](Usage#pagination).
+
+## URLs
+
+`OracleObjectStorageFile` implements [`IUrlAccessible`](API#iurlaccessible):
 
 ```csharp
 var file = hub.Root.OpenFile("january.pdf");
-
 if (file is IUrlAccessible url)
 {
-    if (url.IsPublic)
-        Console.WriteLine(url.GetPublicUrl());
-    else
-        Console.WriteLine(await url.GetSignedUrlAsync(TimeSpan.FromMinutes(15)));
+    var link = url.IsPublic
+        ? url.GetPublicUrl()
+        : await url.GetSignedUrlAsync(TimeSpan.FromMinutes(15), ct);
+    return Redirect(link.ToString());
 }
 ```
 
-- `IsPublic` — derived from the bucket's `PublicAccessType` (`ObjectRead` / `ObjectReadWithoutList` → public)
-- `GetPublicUrl` — throws `InvalidOperationException` on a private bucket
-- `GetSignedUrl(TimeSpan)` — creates a pre-authenticated request (PAR) and returns the full URL
-
-```
-https://objectstorage.{region}.oraclecloud.com/n/{namespace}/b/{bucket}/o/{encoded-object}
-```
-
-See [IUrlAccessible](API-IUrlAccessible).
+- `IsPublic` is derived from the bucket's `PublicAccessType`.
+- `GetPublicUrl()` throws `InvalidOperationException` on private buckets.
+- `GetSignedUrl(TimeSpan)` creates a pre-authenticated request (PAR) and returns the full URL.
 
 ## Streams
 
-- `GetReadStream` / `GetReadStreamAsync` — streams the `GetObject` response. Supports ranged reads internally through `OciObjectStream`.
-- `GetWriteStream` / `GetWriteStreamAsync` — buffers into memory then issues a `PutObject` on dispose.
-- Only **one** stream can be open per file at a time. Opening a second one before disposing the first throws `InvalidOperationException`.
-
-```csharp
-await using (var w = await file.GetWriteStreamAsync(ct))
-    await JsonSerializer.SerializeAsync(w, payload, cancellationToken: ct);
-
-// Second writer here is fine — the first is disposed
-```
-
-## Sandboxing (root path)
-
-```csharp
-var hub = OracleObjectStorageFileHub.FromConfigFile("reports", rootPath: "tenants/acme");
-
-hub.Root.CreateFile("invoices/jan.pdf");
-// stored as object "tenants/acme/invoices/jan.pdf"
-
-hub.Root.OpenDirectory("../other");    // FileHubException
-```
-
-The root prefix is the sandbox — every path a caller supplies is resolved against it, just like with the Local driver.
+- `GetReadStream*` streams the `GetObject` response with ranged reads.
+- `GetWriteStream*` buffers to memory, then issues a single `PutObject` on dispose.
+- Only **one** stream open per file at a time — a second concurrent open throws `InvalidOperationException`.
 
 ## DI
 
 ```csharp
 services.AddFileHub<IOracleObjectStorageFileHub>(sp =>
-    OracleObjectStorageFileHub.FromConfigFile("reports", rootPath: "2026"));
+    OracleObjectStorageFileHub.FromConfigFile("reports", "2026"));
 ```
 
-Now injectable as `IOracleObjectStorageFileHub` and `IFileHub` (both resolve to the same instance). For multiple buckets, use `AddNamedFileHubs` — hubs are stored in an `INamedFileHubs` registry instead of keyed DI services:
-
-```csharp
-services.AddNamedFileHubs(builder =>
-{
-    builder.Register("reports", OracleObjectStorageFileHub.FromConfigFile("reports"));
-    builder.Register("logs",    OracleObjectStorageFileHub.FromConfigFile("logs"));
-});
-
-// Inject the registry and look up by name:
-public class JobRunner(INamedFileHubs hubs)
-{
-    public void Run()
-    {
-        var reports = hubs.GetByName("reports"); // IFileHub or null
-        reports?.Root.CreateFile("summary.pdf");
-    }
-}
-```
-
-See [Dependency Injection](Dependency-Injection).
-
-## Testing against this driver
-
-The driver is built on an internal `IOciClient` abstraction. The included test suite uses an in-memory fake so the driver logic can be exercised end-to-end with zero network I/O. Consumer tests that want the same isolation should mock **your own** service instead of the driver; see [Testing](Testing).
+For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).
 
 ## Disposal
 
-```csharp
-using var hub = OracleObjectStorageFileHub.FromConfigFile("reports");
-```
-
-- Default factories (`FromConfigFile`, `FromProvider`) — the hub owns the SDK client and disposes it
-- `FromClient` — caller owns the SDK client; hub disposal is a no-op on it
+| Factory | Owns the SDK client? |
+|---|---|
+| `FromConfigFile`, `FromProvider` | Yes — `Dispose()` closes it. |
+| `FromClient` | No — caller owns it; hub disposal is a no-op on it. |
