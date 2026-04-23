@@ -96,6 +96,34 @@ Matches the pattern used by the OCI driver.
 
 If you want `CreateDirectory("a/b/c")` to descend, use [`NestedPath.TrySplit`](../src/FileHub/NestedPath.cs) inside your `CreateDirectory` / `TryOpenDirectory` and recurse. Respect [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) on the hub for cost-optimised backends.
 
+## Cached metadata
+
+If your backend requires a network round-trip to stat a file (like OCI or FTP), don't do that I/O inside a property getter — it risks deadlock under a `SynchronizationContext` when a sync caller is nested in async code. Instead:
+
+1. Populate `_length` / `_creationTimeUtc` / `_lastWriteTimeUtc` at construction time from data your `TryOpenFile` / `GetFiles` already fetched.
+2. Update `_length` from the write pipeline as bytes stream (see `FtpStream` / `OciObjectStream`).
+3. Implement [`IRefreshable`](API#irefreshable) so callers who need authoritative state can ask explicitly.
+
+```csharp
+public class MyFile : FileEntry, IRefreshable
+{
+    private long _length;
+
+    public override long Length => _length;                 // pure getter
+
+    public void Refresh() => RefreshAsync().GetAwaiter().GetResult();
+
+    public async Task RefreshAsync(CancellationToken ct = default)
+    {
+        var stat = await client.StatAsync(Key, ct);
+        _length = stat.Size;
+        /* ... */
+    }
+}
+```
+
+Drivers whose state is already authoritative in process (Memory) or tracked by the OS (Local) don't need this — their getters read the live state directly.
+
 ## `IUrlAccessible`
 
 ```csharp
@@ -153,5 +181,6 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] Sandbox enforcement where the backend has a path/key namespace
 - [ ] SDK types/exceptions kept internal; wrapped into `FileHubException` when I/O-shaped
 - [ ] Optional: real async rail for network-bound backends
+- [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
 - [ ] Optional: `IUrlAccessible` on the file class
 - [ ] Optional: `Dispose()` overridden for unmanaged resources

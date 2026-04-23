@@ -27,6 +27,7 @@ Every async method accepts a `CancellationToken`. Cloud drivers honour it on eve
 | Memory | No — sync is instant, async wraps it. |
 | Local | No — `System.IO` is already fast; async wraps sync. |
 | OCI | Yes — async is truly async (SDK returns `Task`); sync waits on it. |
+| FTP | Yes — async talks FluentFTP's async client; sync waits on it. |
 
 ### `TryOpen*` is sync-only
 
@@ -125,3 +126,24 @@ OCI pages by a string cursor, not a numeric offset. An `int` offset of `N` force
 ### Directory listings
 
 `GetDirectories` / `GetDirectoriesAsync` don't accept offset/limit — directory counts are typically small. Pattern and async support are symmetric with files.
+
+## Refreshing metadata
+
+Cloud drivers (OCI, FTP) cache `Length`, `CreationTimeUtc`, and `LastWriteTimeUtc` locally and **never do hidden I/O inside property getters**. The cached values come from:
+
+- the stat call that opened the file (`TryOpenFile`, `OpenFile`) or listed it (`GetFiles`),
+- the create call (length 0 at creation),
+- the write pipeline (length is updated as bytes stream).
+
+That means `file.Length` immediately after `SetText("hi")` is `2` — no refresh needed for the common write-then-read flow.
+
+When you need to re-sync with the server (someone mutated the object out-of-band, or you want the server-authoritative timestamp instead of a client-side estimate), cast to [`IRefreshable`](API#irefreshable):
+
+```csharp
+if (file is IRefreshable refresh)
+    await refresh.RefreshAsync(ct);
+```
+
+A sync `Refresh()` is also on the interface — it just does `RefreshAsync().GetAwaiter().GetResult()` at the top-level boundary. Use the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
+
+> Local and Memory drivers don't implement `IRefreshable` — OS / in-process state is already authoritative. Cast-check is the portable pattern.

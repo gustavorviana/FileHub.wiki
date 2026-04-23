@@ -6,6 +6,7 @@
 dotnet add package FileHub                      # core (Local + Memory)
 dotnet add package FileHub.DependencyInjection  # MS.Extensions.DI helpers
 dotnet add package FileHub.OracleObjectStorage  # OCI driver
+dotnet add package FileHub.Ftp                  # FTP driver (FluentFTP)
 ```
 
 Targets `netstandard2.0;net8.0`. Core has zero external dependencies.

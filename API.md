@@ -7,6 +7,7 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [FileEntry](#fileentry)
 - [FileSystemEntry](#filesystementry) (common base)
 - [IUrlAccessible](#iurlaccessible)
+- [IRefreshable](#irefreshable)
 - [FileHubException](#filehubexception)
 
 ## IFileHub
@@ -25,6 +26,7 @@ Entry point. `Root` is the sandbox; everything else is reached from it.
 | `ILocalFileHub` | `FileHub` |
 | `IMemoryFileHub` | `FileHub` |
 | `IOracleObjectStorageFileHub` | `FileHub.OracleObjectStorage` |
+| `IFtpFileHub` | `FileHub.Ftp` |
 
 Use a marker when a consumer must bind to a specific backend; use `IFileHub` when it's backend-agnostic.
 
@@ -139,7 +141,7 @@ public abstract class FileSystemEntry : IDisposable
 }
 ```
 
-- `LastWriteTimeUtc` is refreshed automatically on every write across all drivers.
+- `CreationTimeUtc` / `LastWriteTimeUtc` are cached values. Local/Memory read them straight from the in-process / OS state on access; cloud drivers (OCI, FTP) return whatever was last fetched and require [`Refresh()`](#irefreshable) for a round-trip. Writes through cloud drivers update the cached length locally so `file.Length` after `SetText` is correct without a refresh.
 - `Exists()` may return `false` after `Delete()`; the object itself stays alive.
 - `IsReadOnly = true` causes every write to throw `FileHubException` — see [Security → Read-only](Security#read-only).
 
@@ -177,6 +179,38 @@ return PhysicalFile(file.Path, "application/octet-stream");
 ```
 
 `GetPublicUrl()` throws `InvalidOperationException` if `IsPublic == false`. `GetSignedUrl` throws `ArgumentOutOfRangeException` when `expiresIn <= TimeSpan.Zero`.
+
+## IRefreshable
+
+Optional interface implemented by `FileEntry` / `FileDirectory` whose metadata is cached and must be re-fetched explicitly. Exists so property getters can stay cheap and non-blocking — hidden async-over-sync inside a getter risks deadlock under UI / ASP.NET (classic) `SynchronizationContext`s.
+
+```csharp
+public interface IRefreshable
+{
+    void Refresh();
+    Task RefreshAsync(CancellationToken ct = default);
+}
+```
+
+| Driver | File / Directory implement it? |
+|---|---|
+| `LocalFile`, `LocalDirectory` | No (OS tracks it — no cache) |
+| `MemoryFile`, `MemoryDirectory` | No (state is authoritative) |
+| `OracleObjectStorageFile`, `OracleObjectStorageDirectory` | Yes |
+| `FtpFile`, `FtpDirectory` | Yes |
+
+### Tiny example
+
+```csharp
+var file = hub.Root.OpenFile("data.csv");   // stat'd at open, metadata populated
+
+// ... time passes, bucket mutated externally ...
+
+if (file is IRefreshable r) await r.RefreshAsync(ct);
+Console.WriteLine(file.Length);  // server-authoritative now
+```
+
+Writes through the driver update the cached length as bytes stream, so the common `SetText → file.Length` flow works without an explicit refresh. See [Usage → Refreshing metadata](Usage#refreshing-metadata).
 
 ## FileHubException
 

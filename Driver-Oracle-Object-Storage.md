@@ -14,17 +14,19 @@ Always `using` or register as a singleton — the hub owns the SDK HTTP client b
 
 ## Factories
 
-| Factory | Use |
-|---|---|
-| `FromConfigFile(rootPath, bucketName, configFilePath?, profile?, pathMode?)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
-| `FromProvider(rootPath, bucketName, IAuthenticationDetailsProvider, regionId, pathMode?)` | Explicit provider — instance/resource principals, custom auth. |
-| `FromClient(bucketName, rootPath, ObjectStorageClient, regionId, namespace, pathMode?)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
+Both a sync and async factory exist for each construction style. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
 
-All factories default `pathMode` to `DirectoryPathMode.Direct` (see below).
+| Sync | Async | Use |
+|---|---|---|
+| `FromConfigFile(rootPath, bucketName, configFilePath?, profile?, pathMode?)` | `FromConfigFileAsync(...)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
+| `FromProvider(rootPath, bucketName, IAuthenticationDetailsProvider, regionId, pathMode?)` | `FromProviderAsync(...)` | Explicit provider — instance/resource principals, custom auth. |
+| `FromClient(bucketName, rootPath, ObjectStorageClient, regionId, namespace, pathMode?)` | `FromClientAsync(...)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
+
+All factories default `pathMode` to `DirectoryPathMode.Direct` (see below). When `rootPath` is not empty, the factory ensures the prefix marker exists on the bucket (creating it if missing) before returning.
 
 ```csharp
-var hub = OracleObjectStorageFileHub.FromProvider(
-    rootPath:   "",
+var hub = await OracleObjectStorageFileHub.FromProviderAsync(
+    rootPath:   "archive/2026",
     bucketName: "reports",
     provider:   new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
     regionId:   "sa-saopaulo-1");
@@ -101,6 +103,20 @@ if (file is IUrlAccessible url)
 - `IsPublic` is derived from the bucket's `PublicAccessType`.
 - `GetPublicUrl()` throws `InvalidOperationException` on private buckets.
 - `GetSignedUrl(TimeSpan)` creates a pre-authenticated request (PAR) and returns the full URL.
+
+## Metadata refresh
+
+`OracleObjectStorageFile` and `OracleObjectStorageDirectory` implement [`IRefreshable`](API#irefreshable). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync with the bucket. Writes through this driver update the cached length as bytes buffer, so the common `SetBytes → file.Length` flow works without a refresh.
+
+```csharp
+var file = hub.Root.OpenFile("report.pdf");
+
+// Stale — whatever was known at open / last write.
+var known = file.Length;
+
+// Round-trip a HEAD to re-sync from OCI.
+await ((IRefreshable)file).RefreshAsync(ct);
+```
 
 ## Streams
 

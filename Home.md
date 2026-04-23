@@ -17,6 +17,7 @@ hub.Root.CreateFile("hello.txt").SetText("hi");
 - **[Local (disk)](Driver-Local)** — `System.IO.File`, sandboxed to a root.
 - **[Memory (in-process)](Driver-Memory)** — zero-disk, zero-setup. Great for tests.
 - **[Oracle Object Storage](Driver-Oracle-Object-Storage)** — cost-optimised OCI driver.
+- **[FTP](Driver-Ftp)** — plain FTP server via FluentFTP.
 
 ## Topics
 

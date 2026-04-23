@@ -1,0 +1,119 @@
+# Driver: FTP
+
+Driver for plain FTP servers (port 21). Ships in the `FileHub.Ftp` package, backed by [FluentFTP](https://github.com/robinrodricks/FluentFTP). A hub instance is scoped to a single FTP connection; an optional root path narrows visibility to a subdirectory on the server.
+
+```csharp
+using FileHub.Ftp;
+
+using var hub = FtpFileHub.Connect(
+    host:     "ftp.example.com",
+    user:     "svc",
+    password: "s3cret",
+    rootPath: "/uploads/2026");
+```
+
+Always `using` or register as a singleton — the hub owns the FTP control connection and disposes it.
+
+## Factories
+
+Both a sync and async factory exist for each construction style. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
+
+| Sync | Async | Use |
+|---|---|---|
+| `Connect(host, port?, user?, password?, rootPath?, pathMode?)` | `ConnectAsync(...)` | Open a fresh connection with inline credentials. Default port 21, default user `anonymous`. Hub owns the client. |
+| `FromCredentials(host, port, NetworkCredential, rootPath?, pathMode?)` | `FromCredentialsAsync(...)` | Credentials from a secret store / DI. Hub owns the client. |
+| `FromClient(AsyncFtpClient, ownsClient?, rootPath?, pathMode?)` | `FromClientAsync(...)` | Reuse an externally-configured FluentFTP client. `ownsClient` defaults to `false` — caller keeps ownership, hub disposal is a no-op on the client. Pass `true` if the client was built just for this hub and you want the hub to dispose it. |
+
+All factories default `pathMode` to `DirectoryPathMode.OpenIntermediates` — FTP `LIST`/`MKD` are cheap, so the safer per-segment mode is the default (opposite of OCI).
+
+```csharp
+var hub = await FtpFileHub.ConnectAsync(
+    host:     "ftp.example.com",
+    port:     21,
+    user:     credentials.UserName,
+    password: credentials.Password,
+    rootPath: "/uploads");
+```
+
+If `rootPath` is not `/`, the factory ensures the directory exists on the server (creating it recursively if missing) before returning.
+
+## Interface
+
+```csharp
+public interface IFtpFileHub : IFileHub { }
+public sealed class FtpFileHub : IFtpFileHub, IDisposable { ... }
+```
+
+## Server → filesystem mapping
+
+Unlike object storage, FTP is already hierarchical — the driver is a thin mapper over `CWD` / `LIST` / `MKD` / `RNFR-RNTO` / `RETR` / `STOR` / `DELE`.
+
+| Concept | Mapping |
+|---|---|
+| File path | Absolute path on the server, `/`-separated |
+| Directory | Real server-side directory |
+| Listing | `LIST` (via FluentFTP's `GetListing`) filtered to files or dirs |
+| Sandbox | Every path is verified against the configured `rootPath`; names outside it throw `FileHubException` |
+
+## Directory path mode
+
+| Mode | `CreateDirectory("a/b/c")` | `TryOpenDirectory("a/b/c")` | Default on |
+|---|---|---|---|
+| `OpenIntermediates` | open-or-create per segment | `CWD` per segment | **FTP**, Local, Memory |
+| `Direct` | single `MKD -p` equivalent on the leaf | single existence probe on the leaf | OCI |
+
+Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
+
+## Metadata refresh
+
+`FtpFile` and `FtpDirectory` implement [`IRefreshable`](API#irefreshable). Property getters return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly when you need fresh data from the server.
+
+```csharp
+var file = hub.Root.OpenFile("data.csv");
+
+// Stale — whatever was known at construction / last write.
+var known = file.Length;
+
+// Round-trip the server to re-sync.
+await ((IRefreshable)file).RefreshAsync(ct);
+```
+
+Write through this driver updates the cached length as bytes stream, so the common `SetText → file.Length` flow works without an explicit refresh.
+
+## MoveTo semantics
+
+`file.MoveTo(dir, name)` / `dir.MoveTo(parent, name)` uses the FTP `RNFR/RNTO` command when source and destination share the same connection — fast, atomic on most servers. Across two hubs (different connections / servers) the driver falls back to stream copy + delete. Cross-driver moves (e.g. FTP → Local) always use stream copy.
+
+FTP has no server-side copy, so `CopyTo` always falls back to streaming bytes through.
+
+## Streams
+
+- `GetReadStream*` streams the `RETR` data channel directly — no full buffering.
+- `GetWriteStream*` streams into `STOR`; the byte count is tracked and cached on the file when the stream is disposed.
+- Seeking is not supported on either direction — FTP data channels are sequential.
+- Only **one** stream open per file at a time — a second concurrent open throws `InvalidOperationException`.
+
+## FTPS (not in scope)
+
+Plain FTP only. FluentFTP also supports FTPS (FTP over TLS, same port, same commands with a TLS handshake). Enabling it would be a small configuration change on the internal client but is not exposed through the current factories.
+
+## SFTP is a different protocol
+
+SFTP (FTP over SSH, port 22) shares no wire-level compatibility with FTP. A separate driver (`FileHub.Sftp`, over SSH.NET) would be its own package.
+
+## DI
+
+```csharp
+services.AddFileHub<IFtpFileHub>(sp =>
+    FtpFileHub.Connect(opts.Host, user: opts.User, password: opts.Password, rootPath: opts.Root));
+```
+
+Register as a singleton so the FTP control connection is reused. For multiple servers use named hubs — see [Dependency Injection](Dependency-Injection).
+
+## Disposal
+
+| Factory | Owns the FluentFTP client by default? |
+|---|---|
+| `Connect`, `ConnectAsync`, `FromCredentials`, `FromCredentialsAsync` | Yes — always. `Dispose()` disconnects and disposes it. |
+| `FromClient(..., ownsClient: false)` (default) | No — caller owns it; hub disposal is a no-op on it. |
+| `FromClient(..., ownsClient: true)` | Yes — hub disposes the client on its own `Dispose()`. |
