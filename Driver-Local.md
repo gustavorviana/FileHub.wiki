@@ -62,6 +62,19 @@ Resolved against the root and checked on every call. `..`, absolute paths, and s
 - `GetFiles` / `GetDirectories` skip any entry with `FileAttributes.ReparsePoint` (symlinks, junctions, mount points) on both target frameworks.
 - On `net8.0`, path resolution additionally calls `FileSystemInfo.ResolveLinkTarget(true)` — a symlink whose final target is outside the root is rejected when opened by name.
 
+## Existence probes
+
+`FileExists(name)` and `DirectoryExists(name)` map directly to `System.IO.File.Exists` / `System.IO.Directory.Exists` after sandbox resolution. Each is a single OS call.
+
+## Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+
+`CreateFile("a/b/c.txt")` (and `OpenFile` / `TryOpenFile`) creates the file at the nested location, auto-creating the intermediate directories with `Directory.CreateDirectory` first. Both `/` and `\` separators work; `..` is rejected with `FileHubException`.
+
+```csharp
+hub.Root.CreateFile("reports/2026/q1.pdf").SetText("...");
+// Equivalent to: CreateDirectory("reports/2026"); then CreateFile("q1.pdf").
+```
+
 ## Typical example
 
 ```csharp

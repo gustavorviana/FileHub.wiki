@@ -8,6 +8,7 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [FileSystemEntry](#filesystementry) (common base)
 - [IUrlAccessible](#iurlaccessible)
 - [IRefreshable](#irefreshable)
+- [ILazyLoad](#ilazyload)
 - [FileHubException](#filehubexception)
 
 ## IFileHub
@@ -25,6 +26,7 @@ Entry point. `Root` is the sandbox; everything else is reached from it.
 |---|---|
 | `ILocalFileHub` | `FileHub` |
 | `IMemoryFileHub` | `FileHub` |
+| `IAmazonS3FileHub` | `FileHub.AmazonS3` |
 | `IOracleObjectStorageFileHub` | `FileHub.OracleObjectStorage` |
 | `IFtpFileHub` | `FileHub.Ftp` |
 
@@ -43,11 +45,11 @@ public abstract class FileDirectory : FileSystemEntry
 
 | Sync | Async | Notes |
 |---|---|---|
-| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Create or truncate. |
+| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Create or truncate. Accepts nested paths (`"a/b/c.txt"`). |
 | `CreateFile(name, overwrite)` | `CreateFileAsync(name, overwrite, ct)` | `overwrite: true` ⇒ `DeleteIfExists` first. |
-| `OpenFile(name)` | `OpenFileAsync(name, ct)` | Throws if missing. |
-| `OpenFile(name, createIfNotExists)` | `OpenFileAsync(name, createIfNotExists, ct)` | Open-or-create. |
-| `TryOpenFile(name, out FileEntry)` | — | Non-throwing. |
+| `OpenFile(name)` | `OpenFileAsync(name, ct)` | Throws if missing. Accepts nested paths. |
+| `OpenFile(name, createIfNotExists)` | `OpenFileAsync(name, createIfNotExists, ct)` | Open-or-create. Accepts nested paths. |
+| `TryOpenFile(name, out FileEntry)` | `TryOpenFileAsync(name, ct)` → `(FileEntry, bool)` | Non-throwing. Async returns a tuple — `out` is unavailable across `await`. |
 | `GetFiles(pattern, offset, limit)` | `GetFilesAsync(pattern, offset, limit, ct)` | See [Usage → Pagination](Usage#pagination). |
 
 ### Directories
@@ -57,17 +59,51 @@ public abstract class FileDirectory : FileSystemEntry
 | `CreateDirectory(name)` | `CreateDirectoryAsync(name, ct)` | Accepts nested paths (`"a/b/c"`). |
 | `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws if missing. |
 | `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. |
-| `TryOpenDirectory(name, out FileDirectory)` | — | Non-throwing. Accepts nested paths. |
+| `TryOpenDirectory(name, out FileDirectory)` | `TryOpenDirectoryAsync(name, ct)` → `(FileDirectory, bool)` | Non-throwing. Accepts nested paths. Async returns a tuple. |
 | `GetDirectories(pattern)` | `GetDirectoriesAsync(pattern, ct)` | |
 
 ### Common
 
 | Sync | Async |
 |---|---|
-| `ItemExists(name)` | `ItemExistsAsync(name, ct)` |
+| `FileExists(name)` | `FileExistsAsync(name, ct)` |
+| `DirectoryExists(name)` | `DirectoryExistsAsync(name, ct)` |
 | `Delete()` / `Delete(name)` / `DeleteIfExists(name)` | `DeleteAsync` siblings |
 | `Rename(newName)` | `RenameAsync(newName, ct)` |
 | `MoveTo(dir, name)` / `CopyTo(dir, name)` | `MoveToAsync` / `CopyToAsync` |
+
+`FileExists` and `DirectoryExists` are intentionally separate. In object-storage drivers (S3/OCI) a key `foo` and a prefix `foo/` can coexist, so a single combined check would be ambiguous; in every backend the split also collapses to a single round-trip per call. Callers that want either should call both.
+
+### Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+
+`CreateFile`, `OpenFile`, and `TryOpenFile` accept nested paths the same way `CreateDirectory` / `OpenDirectory` do. Both `/` and `\` are valid separators. `..` segments are still rejected with `FileHubException`.
+
+```csharp
+// Creates "reports/2026/q1.pdf", auto-creating intermediate directories.
+hub.Root.CreateFile("reports/2026/q1.pdf").SetText("...");
+
+// Same on the read side.
+var file = hub.Root.OpenFile("reports/2026/q1.pdf");
+
+if (hub.Root.TryOpenFile("reports/2026/q1.pdf", out var existing))
+    Console.WriteLine(existing.Length);
+```
+
+On cost-optimised drivers (S3, OCI) intermediate directories are **not** materialised — the leaf write is a single PUT. See [Driver: Amazon S3 → Cost minimization](Driver-Amazon-S3#cost-minimization) and [Driver: Oracle Object Storage → Cost minimization](Driver-Oracle-Object-Storage#cost-minimization).
+
+### `TryOpen*Async` tuple shape
+
+Async can't return through an `out` parameter, so the async non-throwing variants return a tuple:
+
+```csharp
+var (file, exists) = await dir.TryOpenFileAsync("report.pdf", ct);
+if (exists) await file.CopyToStreamAsync(output, ct);
+
+var (sub, found) = await dir.TryOpenDirectoryAsync("2026/01", ct);
+if (found) foreach (var f in sub.GetFiles()) Process(f);
+```
+
+The base implementation wraps the sync version; FTP / S3 / OCI override with native async. The same `FileNotFoundException` / `DirectoryNotFoundException` filtering rules apply — anything else still throws.
 
 ### Tiny example
 
@@ -196,6 +232,7 @@ public interface IRefreshable
 |---|---|
 | `LocalFile`, `LocalDirectory` | No (OS tracks it — no cache) |
 | `MemoryFile`, `MemoryDirectory` | No (state is authoritative) |
+| `AmazonS3File`, `AmazonS3Directory` | Yes |
 | `OracleObjectStorageFile`, `OracleObjectStorageDirectory` | Yes |
 | `FtpFile`, `FtpDirectory` | Yes |
 
@@ -211,6 +248,48 @@ Console.WriteLine(file.Length);  // server-authoritative now
 ```
 
 Writes through the driver update the cached length as bytes stream, so the common `SetText → file.Length` flow works without an explicit refresh. See [Usage → Refreshing metadata](Usage#refreshing-metadata).
+
+## ILazyLoad
+
+Optional capability interface implemented by `FileEntry` types whose handles can be returned in an *unloaded* state — i.e. constructed without a server round-trip. Lets consumers detect whether the cached state (`Length`, `LastWriteTimeUtc`, `Metadata`, …) was actually populated from the store.
+
+```csharp
+public interface ILazyLoad : IRefreshable
+{
+    bool IsLoaded { get; }
+}
+```
+
+| Driver | File implements it? | Directory implements it? |
+|---|---|---|
+| `LocalFile`, `MemoryFile` | No (state is always authoritative) | No |
+| `AmazonS3File` | Yes | No |
+| `OracleObjectStorageFile` | Yes | No |
+| `FtpFile` | No | No |
+
+Where unloaded handles come from on S3/OCI:
+
+- `OpenFile(name, createIfNotExists: true)` — returns a pending stub with `Length = -1`, default timestamps and an empty `Metadata`. No HEAD/PUT is fired until you write or call `Exists()`.
+- `GetFiles(...)` — `LIST` doesn't return per-object metadata, so each entry starts unloaded.
+
+`IsLoaded` flips to `true` after any of: `Refresh()` / `RefreshAsync()`, an `Exists()` HEAD that hits, `TryOpenFile` resolving the entry, or a successful write commit.
+
+### Tiny example
+
+```csharp
+var file = hub.Root.OpenFile("report.pdf", createIfNotExists: true);
+
+if (file is ILazyLoad lazy && !lazy.IsLoaded)
+{
+    // No HEAD has been fired yet — Length is -1, Metadata is empty.
+    if (file.Exists())          // 1 HEAD; on hit, IsLoaded flips to true.
+        Console.WriteLine(file.Length);
+    else
+        file.SetBytes(payload); // 1 PUT; commit also flips IsLoaded.
+}
+```
+
+Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".
 
 ## FileHubException
 

@@ -29,9 +29,16 @@ var hub = new LocalFileHub(@"C:\data");
 var file = hub.Root.CreateFile("hello.txt");
 file.SetText("hi");
 
+// Nested path — auto-creates intermediate directories
+hub.Root.CreateFile("reports/2026/q1.pdf").SetBytes(bytes);
+
 // Read
 var text  = hub.Root.OpenFile("hello.txt").ReadAllText();
 var bytes = hub.Root.OpenFile("payload.dat").ReadAllBytes();
+
+// Existence — file vs directory probes are separate
+if (hub.Root.FileExists("hello.txt"))      { /* ... */ }
+if (hub.Root.DirectoryExists("reports"))   { /* ... */ }
 
 // Streams
 using var write = hub.Root.CreateFile("big.log").GetWriteStream();
@@ -39,6 +46,9 @@ using var read  = hub.Root.OpenFile("big.log").GetReadStream();
 
 // Non-throwing open
 if (hub.Root.TryOpenFile("maybe.txt", out var f)) { /* ... */ }
+
+// Async non-throwing open returns a tuple
+var (maybe, exists) = await hub.Root.TryOpenFileAsync("maybe.txt", ct);
 
 // Open-or-create
 var cfg = hub.Root.OpenFile("config.json", createIfNotExists: true);

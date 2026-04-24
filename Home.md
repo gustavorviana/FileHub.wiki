@@ -16,6 +16,7 @@ hub.Root.CreateFile("hello.txt").SetText("hi");
 
 - **[Local (disk)](Driver-Local)** — `System.IO.File`, sandboxed to a root.
 - **[Memory (in-process)](Driver-Memory)** — zero-disk, zero-setup. Great for tests.
+- **[Amazon S3](Driver-Amazon-S3)** — AWS S3 General Purpose buckets with lazy stubs and single-PUT writes.
 - **[Oracle Object Storage](Driver-Oracle-Object-Storage)** — cost-optimised OCI driver.
 - **[FTP](Driver-Ftp)** — plain FTP server via FluentFTP.
 

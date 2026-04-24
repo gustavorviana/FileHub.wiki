@@ -51,6 +51,107 @@ OCI is a flat key-value store; the driver overlays a tree on it:
 | Listing | `ListObjects` with prefix + `delimiter = "/"` — `objects` become files, `prefixes` become subdirectories |
 | Sandbox | Everything under `rootPath/` is visible; names outside it are rejected |
 
+## Existence semantics
+
+OCI is flat key/value with directory markers (zero-byte objects whose name ends in `/`). Asking "does `foo` exist?" is ambiguous — a key `foo` and a prefix `foo/` can coexist — so the driver exposes two specific probes:
+
+```csharp
+hub.Root.FileExists("foo");        // 1 HEAD on prefix/foo
+hub.Root.DirectoryExists("foo");   // 1 LIST(prefix/foo/, limit=1)
+```
+
+- `FileExists(name)` — single `HeadObject prefix/name`.
+- `DirectoryExists(name)` — single `ListObjects(prefix/name/, limit=1)`. Covers both marker-backed and implicit prefixes (no marker, but child keys exist) in one call.
+- `dir.Exists()` and `TryOpenDirectory(name)` use the same single-LIST probe.
+
+Callers that want either should call both — see [API → FileDirectory](API#filedirectory).
+
+## Lazy stubs (zero-call open-or-create)
+
+`OpenFile(name, createIfNotExists: true)` and `OpenDirectory(name, createIfNotExists: true)` defer **all** server calls. They return a handle synthesised entirely client-side — no HEAD, no LIST, no PUT.
+
+### File stub
+
+```csharp
+var file = hub.Root.OpenFile("reports/2026/q1.pdf", createIfNotExists: true);
+// 0 server calls. file.Length == -1, default timestamps, empty Metadata.
+
+if (file is ILazyLoad lazy)
+    Console.WriteLine(lazy.IsLoaded);  // false
+```
+
+- `Length = -1`, default timestamps, empty `Metadata`.
+- `((ILazyLoad)file).IsLoaded == false`.
+- Writing materialises the object — **1 `PutObject`** (`SetBytes` / stream). On a successful commit, `IsLoaded` flips to `true`.
+- `Exists()` fires **1 HEAD**. On hit, the response populates `Length` / timestamps / `Metadata` and `IsLoaded` flips to `true`.
+- Reading bytes from a missing stub silently returns 0 bytes — call `Exists()` first if uncertain.
+- `TryOpenFileAsync` / `OpenFile(name)` (strict) return a *loaded* file: 1 HEAD up-front, `IsLoaded == true`.
+
+### Directory handle
+
+`OpenDirectory(name, createIfNotExists: true)` is symmetric — zero server calls. The "directory" is purely a virtual prefix; no marker is written until you explicitly ask:
+
+```csharp
+var dir = hub.Root.OpenDirectory("reports/2026", createIfNotExists: true);
+// 0 server calls. The prefix is virtual.
+
+dir.CreateFile("q1.pdf").SetBytes(bytes);   // 1 PutObject — writes only the leaf.
+hub.Root.CreateDirectory("reports/2026");   // explicit ask → 1 PutObject for the marker.
+```
+
+## Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+
+The file APIs accept nested paths (`/` and `\` are both valid). `..` segments are still rejected with `FileHubException`.
+
+```csharp
+hub.Root.CreateFile("reports/2026/q1.pdf").SetBytes(bytes);
+// Exactly 1 PutObject — no markers for "reports/" or "reports/2026/".
+
+var file = hub.Root.OpenFile("reports/2026/q1.pdf", createIfNotExists: true);
+// 0 calls — stub returned. SetBytes/SetText/stream then issues the 1 PutObject.
+
+if (hub.Root.TryOpenFile("reports/2026/q1.pdf", out var existing))
+    Console.WriteLine(existing.Length);  // 1 HEAD up-front.
+```
+
+## Cost minimization
+
+The driver never makes a request that isn't strictly needed. The rules:
+
+- `OpenFile(name, true)` / `OpenDirectory(name, true)` / nested-path `CreateFile("a/b/c.txt")` / `CreateDirectory("a/b/c")` (in `Direct` mode) **never create intermediate markers**. Result: a single `PutObject` for the leaf; everything else is virtual.
+- `FileExists(name)`: 1 HEAD.
+- `DirectoryExists(name)` / `dir.Exists()` / `TryOpenDirectory(name)`: single `LIST(prefix, limit=1)`.
+- `CopyAllObjects` (`dir.CopyTo` / `dir.MoveTo` / `dir.Rename`): no post-loop marker enforcement. If the source had a marker it's copied along; if not, the destination prefix stays implicit.
+- `CreateDirectory(name)` still does the marker `PutObject` — caller explicitly asked for an empty visible directory.
+
+So the canonical workflow
+
+```csharp
+hub.Root.CreateFile("reports/2026/q1.pdf").SetBytes(bytes);
+```
+
+costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
+
+## Behavior matrix
+
+| Operation | Server calls |
+|---|---|
+| `OpenFile(name)` / `OpenFile(name, false)` exists | 1 HEAD |
+| `OpenFile(name)` / `OpenFile(name, false)` missing | 1 HEAD (404) → `FileNotFoundException` |
+| `OpenFile(name, createIfNotExists: true)` | 0 (lazy stub) |
+| `OpenDirectory(name, createIfNotExists: true)` | 0 (lazy handle) |
+| `OpenDirectory(name)` / strict | 1 LIST(limit=1) |
+| `TryOpenFile(name)` / `TryOpenFileAsync(name)` | 1 HEAD |
+| `TryOpenDirectory(name)` / `TryOpenDirectoryAsync(name)` | 1 LIST(limit=1) |
+| `CreateFile(name)` | 1 PUT (empty) |
+| `CreateFile("a/b/c.txt")` | 1 PUT (no markers) |
+| `CreateDirectory(name)` | 1 PUT (marker) |
+| `FileExists(name)` | 1 HEAD |
+| `DirectoryExists(name)` / `dir.Exists()` | 1 LIST(limit=1) |
+| `GetFiles()` | LIST pages only; entries unloaded (`IsLoaded = false`) |
+| Stub `Exists()` hit | 1 HEAD; flips `IsLoaded = true` |
+| Stub `SetBytes` / write | 1 PUT |
+
 ## Directory path mode
 
 `CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`). The hub's `DirectoryPathMode` controls how many API calls that takes:
@@ -106,7 +207,7 @@ if (file is IUrlAccessible url)
 
 ## Metadata refresh
 
-`OracleObjectStorageFile` and `OracleObjectStorageDirectory` implement [`IRefreshable`](API#irefreshable). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync with the bucket. Writes through this driver update the cached length as bytes buffer, so the common `SetBytes → file.Length` flow works without a refresh.
+`OracleObjectStorageFile` and `OracleObjectStorageDirectory` implement [`IRefreshable`](API#irefreshable). `OracleObjectStorageFile` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync with the bucket. Writes through this driver update the cached length as bytes buffer, so the common `SetBytes → file.Length` flow works without a refresh.
 
 ```csharp
 var file = hub.Root.OpenFile("report.pdf");

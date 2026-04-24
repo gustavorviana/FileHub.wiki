@@ -50,6 +50,18 @@ More patterns: [Testing](Testing).
 
 Local uses `DirectoryInfo.GetFiles` globbing — more expressive, but different. Write tests to match the driver you ship against.
 
+## Existence probes
+
+`FileExists(name)` and `DirectoryExists(name)` are simple dictionary lookups.
+
+## Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+
+`CreateFile("a/b/c.txt")` (and `OpenFile` / `TryOpenFile`) creates the file at the nested location, auto-creating the intermediate `MemoryDirectory` instances. Both `/` and `\` separators work; `..` is rejected with `FileHubException`.
+
+```csharp
+hub.Root.CreateFile("reports/2026/q1.pdf").SetText("...");
+```
+
 ## Stream semantics
 
 `MemoryFile` shares one `MemoryStream` between reads and writes, wrapped so callers' `Dispose` doesn't destroy the storage. Concurrent-access rules:

@@ -34,8 +34,9 @@ public class MyDirectory : FileDirectory
         Path = parent == null ? name : System.IO.Path.Combine(parent.Path, name);
     }
 
-    public override bool Exists()                    => true;
-    public override bool ItemExists(string name)     => /* ... */;
+    public override bool Exists()                       => true;
+    public override bool FileExists(string name)        => /* ... */;
+    public override bool DirectoryExists(string name)   => /* ... */;
 
     public override FileEntry CreateFile(string name)
     {
@@ -75,6 +76,7 @@ public class MyFile : FileEntry
 3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see [`OciPathUtil`](../src/FileHub.OracleObjectStorage/Internal/OciPathUtil.cs)).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
+6. **Implement `FileExists` and `DirectoryExists` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
 
 ## Async backends
 
@@ -123,6 +125,28 @@ public class MyFile : FileEntry, IRefreshable
 ```
 
 Drivers whose state is already authoritative in process (Memory) or tracked by the OS (Local) don't need this — their getters read the live state directly.
+
+## Lazy open-or-create
+
+If your backend lets you produce a file/directory handle without a server round-trip, override `OpenOrCreateChildFile` / `OpenOrCreateChildDirectory` (the hooks called by `OpenFile(name, createIfNotExists: true)` / `OpenDirectory(name, createIfNotExists: true)`) to skip the probe entirely and return a *stub*:
+
+- The file stub starts with `Length = -1`, default timestamps, empty metadata.
+- Writes materialise it; `Exists()` triggers the first stat; reads from a never-materialised stub return 0 bytes.
+- Reading bytes from a missing stub silently returns 0 bytes — `Exists()` is the contract for "is there really something here".
+
+Pair this with [`ILazyLoad`](API#ilazyload) so consumers can detect unloaded handles:
+
+```csharp
+public class MyFile : FileEntry, ILazyLoad
+{
+    public bool IsLoaded { get; private set; }
+
+    public void Refresh()                                          => RefreshAsync().GetAwaiter().GetResult();
+    public async Task RefreshAsync(CancellationToken ct = default) { /* stat + populate fields */; IsLoaded = true; }
+}
+```
+
+Flip `IsLoaded` to `true` after any of: a successful `Refresh`, an `Exists()` that hit and populated state, a successful write commit, or an entry resolved by `TryOpenFile` / `OpenFile`. The S3 and OCI drivers follow this contract.
 
 ## `IUrlAccessible`
 
@@ -182,5 +206,7 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] SDK types/exceptions kept internal; wrapped into `FileHubException` when I/O-shaped
 - [ ] Optional: real async rail for network-bound backends
 - [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
+- [ ] Optional: `ILazyLoad` on file classes that can be returned in an unloaded state
+- [ ] Optional: override `OpenOrCreateChildFile` / `OpenOrCreateChildDirectory` for zero-call open-or-create
 - [ ] Optional: `IUrlAccessible` on the file class
 - [ ] Optional: `Dispose()` overridden for unmanaged resources

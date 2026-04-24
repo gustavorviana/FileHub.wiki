@@ -64,6 +64,25 @@ Unlike object storage, FTP is already hierarchical — the driver is a thin mapp
 
 Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
 
+## Existence probes
+
+FTP separates file and directory checks into two specific calls:
+
+```csharp
+hub.Root.FileExists("report.pdf");        // 1 stat (FluentFTP FileExists)
+hub.Root.DirectoryExists("uploads");      // 1 stat (FluentFTP DirectoryExists)
+```
+
+Each is a single round-trip.
+
+## Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+
+`CreateFile("a/b/c.txt")` (and `OpenFile` / `TryOpenFile`) creates the file at the nested location, auto-creating intermediate directories with `MKD` per segment (the FTP driver defaults to `OpenIntermediates`). Both `/` and `\` separators work; `..` is rejected with `FileHubException`.
+
+```csharp
+hub.Root.CreateFile("uploads/2026/q1.pdf").SetText("...");
+```
+
 ## Metadata refresh
 
 `FtpFile` and `FtpDirectory` implement [`IRefreshable`](API#irefreshable). Property getters return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly when you need fresh data from the server.

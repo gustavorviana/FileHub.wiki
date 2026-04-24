@@ -29,9 +29,18 @@ Every async method accepts a `CancellationToken`. Cloud drivers honour it on eve
 | OCI | Yes — async is truly async (SDK returns `Task`); sync waits on it. |
 | FTP | Yes — async talks FluentFTP's async client; sync waits on it. |
 
-### `TryOpen*` is sync-only
+### `TryOpen*` async returns a tuple
 
-`TryOpenFile` / `TryOpenDirectory` have no async variants — use `OpenFileAsync(name, createIfNotExists: false)` inside a `try/catch FileNotFoundException` if you need the async non-throwing shape.
+The sync `TryOpenFile` / `TryOpenDirectory` use an `out` parameter; the async siblings can't (no `out` across `await`) and return a tuple instead:
+
+```csharp
+var (file, exists) = await dir.TryOpenFileAsync("report.pdf", ct);
+if (exists) await file.CopyToStreamAsync(output, ct);
+
+var (sub, found) = await dir.TryOpenDirectoryAsync("2026/01", ct);
+```
+
+The base implementation wraps the sync call; FTP / S3 / OCI override with native async.
 
 ## Streams
 

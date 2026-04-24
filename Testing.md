@@ -36,8 +36,8 @@ hub.Root.CreateDirectory("inbox")
 
 new InboxProcessor(hub).ProcessAll();
 
-Assert.False(hub.Root.OpenDirectory("inbox").ItemExists("20260101.json"));
-Assert.True (hub.Root.OpenDirectory("processed").ItemExists("20260101.json"));
+Assert.False(hub.Root.OpenDirectory("inbox").FileExists("20260101.json"));
+Assert.True (hub.Root.OpenDirectory("processed").FileExists("20260101.json"));
 ```
 
 ## Resolve from the SUT, not via closure
@@ -52,7 +52,7 @@ var provider = services.BuildServiceProvider();
 var hub = provider.GetRequiredService<IMemoryFileHub>();
 
 /* run SUT */
-Assert.True(hub.Root.ItemExists("report.txt"));
+Assert.True(hub.Root.FileExists("report.txt"));
 ```
 
 ## When you really need the disk
