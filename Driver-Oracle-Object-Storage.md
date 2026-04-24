@@ -118,6 +118,48 @@ var known = file.Length;
 await ((IRefreshable)file).RefreshAsync(ct);
 ```
 
+## Moving files
+
+`FileEntry.MoveTo(directory, name)` picks a strategy based on where the destination lives:
+
+| Scenario | Strategy | Atomicity |
+|---|---|---|
+| Same credentials + same `Namespace` + same `Bucket` | **1** `RenameObject` call on the full destination key (`destPrefix/name`) | Atomic — OCI swaps the key server-side; no data is copied |
+| Any other target (different bucket, namespace, region, or credentials) | `CopyObject` to the destination + `DeleteObject` on the source | **Not** atomic — brief window where both exist |
+
+```csharp
+// Same bucket, different prefix — one RenameObject call, no bytes moved.
+srcDir.OpenFile("report.pdf").MoveTo(dstDir, "report.pdf");
+
+// Cross-bucket — CopyObject + DeleteObject.
+hubA.Root.OpenFile("report.pdf").MoveTo(hubB.Root, "report.pdf");
+```
+
+### Partial move failures
+
+On the copy+delete path, the copy can succeed and the delete can then fail (permissions revoked mid-operation, transient network error, etc.). When that happens the driver throws `FileHub.PartialMoveException` so the failure mode is explicit:
+
+```csharp
+try
+{
+    file.MoveTo(otherHub.Root, "name.txt");
+}
+catch (PartialMoveException ex)
+{
+    // ex.DestinationPath — the copy succeeded and the file is here.
+    // ex.SourcePath      — the original is still here, delete it manually.
+    // ex.InnerException  — the underlying OCI error from DeleteObject.
+    logger.LogWarning(ex, "Move partial: source still at {Src}, copy at {Dst}",
+        ex.SourcePath, ex.DestinationPath);
+}
+```
+
+`PartialMoveException : FileHubException : IOException`, so generic `IOException` handlers still catch it.
+
+A `FileNotFoundException` on the delete step is **not** treated as a partial move — it means the source is already gone, so the move is effectively complete and no exception is raised.
+
+The atomic rename path (same bucket/namespace) cannot leave a partial state: either the rename succeeds or nothing changes.
+
 ## Streams
 
 - `GetReadStream*` streams the `GetObject` response with ranged reads.
