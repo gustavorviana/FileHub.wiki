@@ -4,21 +4,21 @@ Three things every caller hits eventually: sync/async pairing, streams, and pagi
 
 ## Sync and async
 
-Every operation has both shapes. Async is the source of truth; sync just does `GetAwaiter().GetResult()` on it.
+**Async is the designed API. Use the sync overloads only when you have no choice.** The library is built around `Task`-returning methods with cancellation tokens — that is what every driver is optimised and tested for. The sync shapes exist for legacy call sites (event handlers, constructors, old interfaces you can't change) where `await` isn't available. Reach for them as an escape hatch, not a default.
 
 ```csharp
-// Sync
-var file = hub.Root.CreateFile("a.txt");
-file.SetText("hi");
-var text = file.ReadAllText();
-
-// Async
+// Preferred
 var file = await hub.Root.CreateFileAsync("a.txt", ct);
 await file.SetTextAsync("hi", cancellationToken: ct);
 var text = await file.ReadAllTextAsync(ct);
+
+// Escape hatch — only when the caller can't be async
+var file = hub.Root.CreateFile("a.txt");
+file.SetText("hi");
+var text = file.ReadAllText();
 ```
 
-Every async method accepts a `CancellationToken`. Cloud drivers honour it on every network call.
+Every async method accepts a `CancellationToken`. Cloud drivers honour it on every network call. Sync overloads do not accept one.
 
 ### Driver override points
 
@@ -26,8 +26,19 @@ Every async method accepts a `CancellationToken`. Cloud drivers honour it on eve
 |---|---|
 | Memory | No — sync is instant, async wraps it. |
 | Local | No — `System.IO` is already fast; async wraps sync. |
-| OCI | Yes — async is truly async (SDK returns `Task`); sync waits on it. |
-| FTP | Yes — async talks FluentFTP's async client; sync waits on it. |
+| S3 | Yes — async talks the AWSSDK async API; sync bridges to it. |
+| OCI | Yes — async is truly async (SDK returns `Task`); sync bridges to it. |
+| FTP | Yes — async talks FluentFTP's async client; sync bridges to it. |
+
+### Sync-over-async and deadlocks
+
+Calling `.GetAwaiter().GetResult()` on a `Task` under a captured `SynchronizationContext` (WinForms, WPF, ASP.NET "classic" on the full .NET Framework) is a classic deadlock recipe: the continuation tries to resume on the blocked UI/request thread.
+
+The cloud drivers (S3, OCI) defend against this by routing every sync overload through an internal `SyncBridge` that queues the async work to the thread pool via `Task.Run`. The calling thread still blocks on the result, but the async continuation runs on a pool worker that has no captured context, so it can always make progress. Modern hosts (ASP.NET Core, console, worker services, .NET 6+) have no ambient `SynchronizationContext`, so the `Task.Run` hop is a single enqueue with no behavioural difference.
+
+A regression test (`SyncBridgeDeadlockTests`) exercises the sync API from inside a single-thread `SynchronizationContext` with a 10-second watchdog: if anything in the chain starts capturing the context, the test fails with a timeout. Removing the `Task.Run` hop from `SyncBridge` flips three of four cases to failure, which confirms the test detects the deadlock rather than passing by accident.
+
+**This is not a universal guarantee.** It addresses the most common deadlock scenario we expect callers to hit. Other patterns can still stall — for instance, mixing sync `.Result` / `.Wait()` on foreign tasks inside an `async` method, a custom `TaskScheduler` that serialises work without a `SynchronizationContext`, thread-pool starvation under heavy concurrent load, or a user-supplied `IAmazonS3` / `ObjectStorageClient` whose own code captures a context without `ConfigureAwait(false)`. If your application runs under a legacy UI framework, make async the default and treat the sync overloads as emergency exits.
 
 ### `TryOpen*` async returns a tuple
 
