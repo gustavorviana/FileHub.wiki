@@ -277,9 +277,47 @@ Directory-level operations **do not** inspect `file.Metadata` for their children
 
 A directory move with N files costs **N × `CopyObject` + N × `DeleteObject` + 1 × `DeleteObject`** (marker). Plan accordingly for large trees.
 
+### Recursive delete cost — avoid for large prefixes
+
+`dir.Delete()`, `dir.Delete(name)` on a directory, and the cleanup phase of `dir.Rename` / `dir.MoveTo` all walk every object under the prefix and issue **one `DeleteObject` per key**. S3 charges per request, and the driver does not batch — there is no native "delete prefix" primitive on S3, and `DeleteObjects` (the multi-key batch endpoint) is not used by this driver.
+
+Practical implications:
+
+- **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjectsV2` pages — easily dollars of API spend per call.
+- **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
+- **Throttling.** S3 may return `SlowDown` / 503 when delete velocity is too high; the driver does not retry — the operation surfaces the failure (see partial-failure section below).
+
+If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
+
+- **S3 Lifecycle rule** with an `Expiration` action targeting the prefix — S3 deletes objects in the background at no per-object request cost.
+- **Bucket-level `DeleteBucket` + recreate** when the entire bucket is disposable.
+- **AWS CLI / SDK script** using `DeleteObjects` (batch up to 1000 keys per call) when you need synchronous behaviour without paying per single delete.
+
+Reach for `dir.Delete()` only when you know the directory is small (think tens to a few hundred objects) or when the cost is acceptable for the use case (manual ops, occasional cleanup).
+
+### Partial-failure reporting on directory delete
+
+When per-object deletes fail mid-walk (granular IAM denial, transient throttle), the driver does **not** abort on the first error. It collects every failure, finishes deleting what it can, and finally throws an `AggregateException` carrying every per-object error:
+
+```csharp
+try
+{
+    dir.Delete();
+}
+catch (AggregateException ex)
+{
+    // ex.InnerExceptions — one entry per failed DeleteObject.
+    // The directory is partially deleted; remediate the failing keys
+    // (fix IAM, wait out the throttle) and retry, or fall back to a
+    // lifecycle rule.
+}
+```
+
+The same applies to the cleanup phase of `dir.Rename` and `dir.MoveTo` — when those wrap a delete failure into `PartialMoveException`, the underlying `AggregateException` is exposed via `PartialMoveException.InnerException`.
+
 ### Partial move failures
 
-When a delete after a successful copy fails (permission revoked mid-op, transient network), `file.MoveTo` throws `FileHub.PartialMoveException`:
+When a delete after a successful copy fails (permission revoked mid-op, transient network, partial directory delete), `file.MoveTo` and `dir.MoveTo` throw `FileHub.PartialMoveException`:
 
 ```csharp
 try
@@ -290,13 +328,14 @@ catch (PartialMoveException ex)
 {
     // ex.DestinationPath — copy succeeded, file is here.
     // ex.SourcePath      — original still exists, delete manually.
-    // ex.InnerException  — the underlying S3 error from DeleteObject.
+    // ex.InnerException  — the underlying S3 error from DeleteObject
+    //                     (AggregateException for directory moves).
 }
 ```
 
 - `PartialMoveException : FileHubException : IOException`, so `IOException` handlers catch it.
 - `FileNotFoundException` on the delete step is **not** treated as partial move — source is already gone, move is effectively complete.
-- **Only `file.MoveTo` wraps.** `Rename`, directory-level `MoveTo`/`Rename` do **not** wrap — if the delete step fails, the raw S3 exception propagates. Remediation is the same (delete source manually), but the caught type is `IOException` / `AmazonS3Exception`, not `PartialMoveException`.
+- `Rename` (file or directory) does **not** wrap — if the delete step fails, the raw exception propagates (`AggregateException` for directories, `AmazonS3Exception` / `IOException` for files). Remediation is the same: delete source manually.
 
 ## Streams
 

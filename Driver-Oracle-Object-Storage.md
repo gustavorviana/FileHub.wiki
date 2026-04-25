@@ -261,6 +261,46 @@ A `FileNotFoundException` on the delete step is **not** treated as a partial mov
 
 The atomic rename path (same bucket/namespace) cannot leave a partial state: either the rename succeeds or nothing changes.
 
+## Deleting
+
+### Recursive delete cost — avoid for large prefixes
+
+`dir.Delete()`, `dir.Delete(name)` on a directory, and the cleanup phase of `dir.Rename` / `dir.MoveTo` all walk every object under the prefix and issue **one `DeleteObject` per key**. OCI Object Storage charges per request, and the driver does not batch — there is no native "delete prefix" primitive on OCI, and the SDK has no multi-key batch delete.
+
+Practical implications:
+
+- **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjects` pages. The bill scales with the size of the directory, not with the work you intended.
+- **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
+- **Throttling.** OCI may return 429 / 503 when delete velocity is too high; the driver does not retry — the operation surfaces the failure (see partial-failure section below).
+
+If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
+
+- **OCI Lifecycle policy** with a `DELETE` action targeting the prefix — Object Storage deletes objects in the background at no per-object request cost. Configure via the OCI Console or the `ObjectLifecyclePolicy` API.
+- **Bucket-level recreation** when the entire bucket is disposable: `DeleteBucket` only succeeds on an empty bucket, so a lifecycle policy is usually still the path; for one-shot wipes consider deleting and recreating from IaC.
+- **OCI CLI / terraform** scripts for synchronous bulk operations when you need to coordinate the cleanup with other workflow steps.
+
+Reach for `dir.Delete()` only when you know the directory is small (think tens to a few hundred objects) or when the cost is acceptable for the use case (manual ops, occasional cleanup).
+
+### Partial-failure reporting on directory delete
+
+When per-object deletes fail mid-walk (granular IAM denial, transient throttle), the driver does **not** abort on the first error. It collects every failure, finishes deleting what it can, and finally throws an `AggregateException` carrying every per-object error:
+
+```csharp
+try
+{
+    dir.Delete();
+}
+catch (AggregateException ex)
+{
+    // ex.InnerExceptions — one entry per failed DeleteObject.
+    // The directory is partially deleted; remediate the failing keys
+    // (fix IAM, wait out the throttle) and retry, or fall back to a
+    // lifecycle policy.
+}
+```
+
+The same applies to the cleanup phase of `dir.Rename` and `dir.MoveTo` — when those wrap a delete failure into `PartialMoveException`, the underlying `AggregateException` is exposed via `PartialMoveException.InnerException`.
+
 ## Streams
 
 - `GetReadStream*` streams the `GetObject` response with ranged reads.
