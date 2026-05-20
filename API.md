@@ -9,7 +9,13 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [IUrlAccessible](#iurlaccessible)
 - [IRefreshable](#irefreshable)
 - [ILazyLoad](#ilazyload)
+- [IMetadataAware](#imetadataaware)
+- [FileMetadata](#filemetadata)
+- [DirectoryPathMode](#directorypathmode)
+- [TransferStatus](#transferstatus)
+- [FileListOffset](#filelistoffset)
 - [FileHubException](#filehubexception)
+- [PartialMoveException](#partialmoveexception)
 
 ## IFileHub
 
@@ -45,38 +51,43 @@ public abstract class FileDirectory : FileSystemEntry
 
 | Sync | Async | Notes |
 |---|---|---|
-| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Create or truncate. Accepts nested paths (`"a/b/c.txt"`). |
+| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Create or truncate. Accepts nested paths and a trailing `/` or `\`. |
 | `CreateFile(name, overwrite)` | `CreateFileAsync(name, overwrite, ct)` | `overwrite: true` ⇒ `DeleteIfExists` first. |
 | `OpenFile(name)` | `OpenFileAsync(name, ct)` | Throws if missing. Accepts nested paths. |
 | `OpenFile(name, createIfNotExists)` | `OpenFileAsync(name, createIfNotExists, ct)` | Open-or-create. Accepts nested paths. |
-| `TryOpenFile(name, out FileEntry)` | `TryOpenFileAsync(name, ct)` → `(FileEntry, bool)` | Non-throwing. Async returns a tuple — `out` is unavailable across `await`. |
+| `TryOpenFile(name, out FileEntry)` | `TryOpenFileAsync(name, ct)` → `(FileEntry, bool)` | Non-throwing. Accepts nested paths. Async returns a tuple — `out` is unavailable across `await`. |
 | `GetFiles(pattern, offset, limit)` | `GetFilesAsync(pattern, offset, limit, ct)` | See [Usage → Pagination](Usage#pagination). |
 
 ### Directories
 
 | Sync | Async | Notes |
 |---|---|---|
-| `CreateDirectory(name)` | `CreateDirectoryAsync(name, ct)` | Accepts nested paths (`"a/b/c"`). |
-| `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws if missing. |
-| `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. |
-| `TryOpenDirectory(name, out FileDirectory)` | `TryOpenDirectoryAsync(name, ct)` → `(FileDirectory, bool)` | Non-throwing. Accepts nested paths. Async returns a tuple. |
+| `CreateDirectory(name)` | `CreateDirectoryAsync(name, ct)` | Accepts nested paths and a trailing `/` or `\`. |
+| `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws if missing. Accepts nested paths and a trailing separator. |
+| `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. Accepts nested paths and a trailing separator. |
+| `TryOpenDirectory(name, out FileDirectory)` | `TryOpenDirectoryAsync(name, ct)` → `(FileDirectory, bool)` | Non-throwing. Accepts nested paths and a trailing separator. Async returns a tuple. |
 | `GetDirectories(pattern)` | `GetDirectoriesAsync(pattern, ct)` | |
 
 ### Common
 
-| Sync | Async |
-|---|---|
-| `FileExists(name)` | `FileExistsAsync(name, ct)` |
-| `DirectoryExists(name)` | `DirectoryExistsAsync(name, ct)` |
-| `Delete()` / `Delete(name)` / `DeleteIfExists(name)` | `DeleteAsync` siblings |
-| `Rename(newName)` | `RenameAsync(newName, ct)` |
-| `MoveTo(dir, name)` / `CopyTo(dir, name)` | `MoveToAsync` / `CopyToAsync` |
+| Sync | Async | Notes |
+|---|---|---|
+| `FileExists(name)` | `FileExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
+| `DirectoryExists(name)` | `DirectoryExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
+| `Delete()` / `Delete(name)` / `DeleteIfExists(name)` | `DeleteAsync` siblings | The `name` form accepts nested paths and a trailing separator. |
+| `Rename(newName)` | `RenameAsync(newName, ct)` | Leaf name only. |
+| `MoveTo(dir, name)` / `CopyTo(dir, name)` | `MoveToAsync` / `CopyToAsync` | Leaf name only. |
 
 `FileExists` and `DirectoryExists` are intentionally separate. In object-storage drivers (S3/OCI) a key `foo` and a prefix `foo/` can coexist, so a single combined check would be ambiguous; in every backend the split also collapses to a single round-trip per call. Callers that want either should call both.
 
-### Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
+### Nested paths and trailing separators
 
-`CreateFile`, `OpenFile`, and `TryOpenFile` accept nested paths the same way `CreateDirectory` / `OpenDirectory` do. Both `/` and `\` are valid separators. `..` segments are still rejected with `FileHubException`.
+Every method that takes a relative `name` — `CreateFile`/`OpenFile`/`TryOpenFile`, `CreateDirectory`/`OpenDirectory`/`TryOpenDirectory`, `FileExists`/`DirectoryExists`, `Delete(name)`/`DeleteIfExists(name)` — accepts:
+
+- A subpath with `/` or `\` as separator (`"reports/2026/q1.pdf"`, `"reports\\2026\\q1.pdf"`).
+- A trailing `/` or `\` (`"reports/"`, `"reports/2026/"` — useful when callers concatenate an external path).
+
+Absolute paths (leading separator) and `..` / `.` segments are still rejected with `FileHubException`.
 
 ```csharp
 // Creates "reports/2026/q1.pdf", auto-creating intermediate directories.
@@ -87,6 +98,11 @@ var file = hub.Root.OpenFile("reports/2026/q1.pdf");
 
 if (hub.Root.TryOpenFile("reports/2026/q1.pdf", out var existing))
     Console.WriteLine(existing.Length);
+
+// Same on FileExists / DirectoryExists / Delete:
+hub.Root.FileExists("reports/2026/q1.pdf");
+hub.Root.DirectoryExists("reports/2026/");          // trailing slash tolerated
+hub.Root.Delete("reports/2026/q1.pdf");
 ```
 
 On cost-optimised drivers (S3, OCI) intermediate directories are **not** materialised — the leaf write is a single PUT. See [Driver: Amazon S3 → Cost minimization](Driver-Amazon-S3#cost-minimization) and [Driver: Oracle Object Storage → Cost minimization](Driver-Oracle-Object-Storage#cost-minimization).
@@ -115,7 +131,7 @@ foreach (var f in hub.Root.GetFiles("*.log"))
     Console.WriteLine(f.Path);
 ```
 
-Nested-path behaviour is controlled by [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) on the hub (Local/Memory default to `OpenIntermediates`; OCI defaults to `Direct`).
+Nested-path behaviour is controlled by [`DirectoryPathMode`](#directorypathmode) on the hub. Defaults: `Local`, `Memory`, `Ftp` → `OpenIntermediates`; `AmazonS3`, `OracleObjectStorage` → `Direct`.
 
 ## FileEntry
 
@@ -138,7 +154,8 @@ public abstract class FileEntry : FileSystemEntry
 | `SetBytes(buffer)` | `SetBytesAsync(buffer, ct)` |
 | `GetReadStream()` | `GetReadStreamAsync(ct)` |
 | `GetWriteStream()` | `GetWriteStreamAsync(ct)` |
-| `CopyToStream(Stream)` | `CopyToStreamAsync(Stream, ct)` |
+| `CopyToStream(Stream)` / `CopyToStream(Stream, IProgress<TransferStatus>)` | `CopyToStreamAsync(Stream, ct)` / `CopyToStreamAsync(Stream, IProgress<TransferStatus>, ct)` |
+| `CopyFromStream(Stream)` / `CopyFromStream(Stream, IProgress<TransferStatus>)` | `CopyFromStreamAsync(Stream, ct)` / `CopyFromStreamAsync(Stream, IProgress<TransferStatus>, ct)` |
 
 ### Lifecycle
 
@@ -199,7 +216,9 @@ public interface IUrlAccessible
 | Driver | Implements? |
 |---|---|
 | `LocalFile`, `MemoryFile` | No |
+| `AmazonS3File` | Yes |
 | `OracleObjectStorageFile` | Yes |
+| `FtpFile` | No |
 
 ### Tiny example
 
@@ -291,6 +310,116 @@ if (file is ILazyLoad lazy && !lazy.IsLoaded)
 
 Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".
 
+## IMetadataAware
+
+Optional capability interface implemented by `FileEntry` types whose backend has a native per-object metadata API. Exposes a mutable, dirty-tracked [`FileMetadata`](#filemetadata) surface.
+
+```csharp
+public interface IMetadataAware
+{
+    FileMetadata Metadata { get; }
+}
+```
+
+| Driver | File implements it? |
+|---|---|
+| `LocalFile`, `MemoryFile`, `FtpFile` | No |
+| `AmazonS3File` | Yes (typed surface: `AmazonS3FileMetadata`) |
+| `OracleObjectStorageFile` | Yes |
+
+Usage: read current values via `file.Metadata`; mutate properties to stage changes; the driver applies them on the next alteration operation (`SetBytes`, `GetWriteStream`, `CopyTo`, `MoveTo`) when `IsModified` is `true`, then clears the flag.
+
+### Tiny example
+
+```csharp
+if (file is IMetadataAware m)
+{
+    m.Metadata.Tags["owner"] = "team-x";
+    file.CopyTo(file.Parent, file.Name);   // self-copy applies staged metadata
+}
+```
+
+Driver-specific typed fields (S3: `ContentType`, `StorageClass`, `ServerSideEncryption`) live on the driver subclass — see [Driver: Amazon S3 → Metadata](Driver-Amazon-S3#metadata).
+
+## FileMetadata
+
+```csharp
+public class FileMetadata
+{
+    public IDictionary<string, string> Tags     { get; }   // case-insensitive keys
+    public bool                        IsModified { get; }
+
+    public void LoadSynced(IReadOnlyDictionary<string, string> tags); // driver-only
+    public void MarkSynced();                                          // driver-only
+}
+```
+
+`Tags` mutations (set/add/remove/clear) flip `IsModified` to `true`. Drivers clear it back to `false` after a successful apply (`PutObject` / `CopyObject REPLACE` / `CreateMultipartUpload`). Driver subclasses extend with typed properties — see [`AmazonS3FileMetadata`](Driver-Amazon-S3#metadata).
+
+## DirectoryPathMode
+
+```csharp
+public enum DirectoryPathMode { OpenIntermediates, Direct }
+```
+
+Controls how a `FileDirectory` resolves nested paths (`"a/b/c"`) passed to `CreateDirectory` / `TryOpenDirectory` (and the descent step of `CreateFile("a/b/c.txt")`).
+
+| Mode | Behaviour | Default on |
+|---|---|---|
+| `OpenIntermediates` | Resolve each segment individually (open-or-create per segment). | Local, Memory, FTP |
+| `Direct` | Skip intermediate probing; one call on the leaf (single `PUT`/`HEAD` on object storage, recursive `mkdir` on disk). | Amazon S3, Oracle Object Storage |
+
+Set on the hub constructor / factory. Per-driver cost matrices: [S3](Driver-Amazon-S3#directory-path-mode), [OCI](Driver-Oracle-Object-Storage#directory-path-mode), [FTP](Driver-Ftp#directory-path-mode).
+
+## TransferStatus
+
+```csharp
+public readonly struct TransferStatus
+{
+    public long BytesTransferred { get; }   // monotonic; ends at TotalBytes when known
+    public long TotalBytes       { get; }   // -1 when the driver doesn't know the length
+
+    public TransferStatus(long bytesTransferred, long totalBytes);
+}
+```
+
+Reported via `IProgress<TransferStatus>` from `CopyToStreamAsync` / `CopyFromStreamAsync` after each buffered chunk.
+
+```csharp
+var progress = new Progress<TransferStatus>(s =>
+    Console.WriteLine($"{s.BytesTransferred}/{s.TotalBytes}"));
+
+await file.CopyToStreamAsync(output, progress, ct);
+```
+
+`CopyTo` uses `FileEntry.Length` for `TotalBytes`. `CopyFrom` uses the source stream's `Length` — pass a seekable stream when you want a populated total.
+
+## FileListOffset
+
+```csharp
+public readonly struct FileListOffset : IEquatable<FileListOffset>
+{
+    public int    Index   { get; }
+    public string Name    { get; }
+    public bool   IsNamed { get; }
+
+    public static FileListOffset FromIndex(int index);
+    public static FileListOffset FromName (string name);
+
+    public static implicit operator FileListOffset(int index);
+}
+```
+
+Cursor passed to `GetFiles(pattern, offset, limit)` / `GetFilesAsync`. Three forms:
+
+| Form | Semantics |
+|---|---|
+| `default` / `0` | Start from the beginning. |
+| `int n` / `FromIndex(n)` | Skip the first `n` entries. |
+| `FromName("abc.txt")` | Start from the first entry with `Name >= "abc.txt"` (inclusive). |
+
+Prefer `FromName` for deep paging on cloud drivers (S3, OCI page by string cursor — index offsets force a walk). See [Usage → Pagination](Usage#pagination).
+
 ## FileHubException
 
 ```csharp
@@ -327,3 +456,35 @@ catch (FileHubException ex)
 ```
 
 Driver authors writing their own backend: wrap SDK-level failures that look like an I/O problem in `FileHubException` — see [Custom Drivers](Custom-Drivers).
+
+## PartialMoveException
+
+Thrown by `file.MoveTo` / `dir.MoveTo` (on S3, OCI, FTP cross-credential paths) when the copy step succeeds and the source delete step then fails (revoked permissions, transient network, partial directory delete). Lets callers distinguish "move failed entirely" from "destination exists, source must be cleaned up manually".
+
+```csharp
+public sealed class PartialMoveException : FileHubException
+{
+    public string SourcePath      { get; }   // original still exists here
+    public string DestinationPath { get; }   // copy succeeded here
+}
+```
+
+- `PartialMoveException : FileHubException : IOException` — generic `IOException` handlers catch it.
+- `FileNotFoundException` on the delete step is **not** wrapped — the source is already gone, so the move is effectively complete.
+- `Rename` does **not** wrap — the underlying error propagates raw.
+- For directory moves on S3/OCI, `InnerException` is an `AggregateException` carrying every per-object delete failure.
+
+```csharp
+try
+{
+    file.MoveTo(otherHub.Root, "name.txt");
+}
+catch (PartialMoveException ex)
+{
+    logger.LogWarning(ex,
+        "Move partial: source still at {Src}, copy at {Dst}",
+        ex.SourcePath, ex.DestinationPath);
+}
+```
+
+Atomic rename paths (same-bucket OCI `RenameObject`, FTP `RNFR/RNTO`, Local `Move`) cannot leave partial state — they never throw this.

@@ -9,8 +9,8 @@ using Amazon.Runtime;
 using FileHub.AmazonS3;
 
 using var hub = AmazonS3FileHub.FromCredentials(
-    rootPath:    "archive/2026",
     bucketName:  "reports",
+    rootPath:    "archive/2026",
     credentials: new BasicAWSCredentials(key, secret),
     region:      "us-east-1");
 ```
@@ -21,10 +21,12 @@ Always `using` or register as a singleton — the hub owns the AWSSDK HTTP clien
 
 Each construction style has a sync and an async variant. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` to avoid blocking.
 
+All factories follow the convention `(bucketName, rootPath, …)` — bucket is required, rootPath is a refinement that defaults to empty (whole bucket).
+
 | Sync | Async | Use |
 |---|---|---|
-| `FromProfile(rootPath, bucketName, profile?, region?, pathMode?)` | `FromProfileAsync(...)` | Reads `~/.aws/credentials` (+ `~/.aws/config` for the region if absent). |
-| `FromCredentials(rootPath, bucketName, AWSCredentials, region, pathMode?)` | `FromCredentialsAsync(...)` | Explicit `AWSCredentials` — IAM role, instance profile, env vars, STS. |
+| `FromProfile(bucketName, rootPath?, profile?, region?, pathMode?)` | `FromProfileAsync(...)` | Reads `~/.aws/credentials` (+ `~/.aws/config` for the region if absent). |
+| `FromCredentials(bucketName, rootPath, AWSCredentials, region, pathMode?)` | `FromCredentialsAsync(...)` | Explicit `AWSCredentials` — IAM role, instance profile, env vars, STS. |
 | `FromClient(bucketName, rootPath, IAmazonS3, region, pathMode?)` | `FromClientAsync(...)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
 | `FromClient(bucketName, rootPath, AmazonS3Client, pathMode?)` | `FromClientAsync(...)` | Same as above but takes an `AmazonS3Client` directly — region is read from the client's `Config.RegionEndpoint`, so you don't repeat it. |
 
@@ -32,8 +34,8 @@ All factories default `pathMode` to `DirectoryPathMode.Direct`. When `rootPath` 
 
 ```csharp
 var hub = await AmazonS3FileHub.FromProfileAsync(
-    rootPath:   "archive/2026",
     bucketName: "reports",
+    rootPath:   "archive/2026",
     profile:    "prod",
     region:     "sa-east-1");
 ```
@@ -496,7 +498,10 @@ These S3 features exist but are not surfaced by the driver in v1. Configure them
 
 ```csharp
 services.AddFileHub<IAmazonS3FileHub>(sp =>
-    AmazonS3FileHub.FromProfile("reports", "2026", region: "us-east-1"));
+    AmazonS3FileHub.FromProfile(
+        bucketName: "reports",
+        rootPath:   "archive/2026",
+        region:     "us-east-1"));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).

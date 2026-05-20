@@ -28,7 +28,7 @@ var root = Path.Combine(
 var hub = new LocalFileHub(root);
 ```
 
-See [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) for the `Direct` vs `OpenIntermediates` trade-off. On Local, `Direct` lets `Directory.CreateDirectory` create every intermediate in a single syscall.
+See [`DirectoryPathMode`](API#directorypathmode) for the `Direct` vs `OpenIntermediates` trade-off. On Local, `Direct` lets `Directory.CreateDirectory` create every intermediate in a single syscall.
 
 ## Interface
 

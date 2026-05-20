@@ -73,7 +73,7 @@ public class MyFile : FileEntry
 
 1. **`ThrowIfReadOnly()` is the first line of every write.** That's how `AsReadOnly()` works — see [Security](Security#read-only).
 2. **`ValidateName(name)` on every caller-supplied leaf name.** Blocks `null`, empty, `.`, `..`, invalid path chars.
-3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see [`OciPathUtil`](../src/FileHub.OracleObjectStorage/Internal/OciPathUtil.cs)).
+3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (the OCI driver's internal `OciPathUtil` is the reference implementation).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
 6. **Implement `FileExists` and `DirectoryExists` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
@@ -96,7 +96,7 @@ Matches the pattern used by the OCI driver.
 
 ## Nested paths
 
-If you want `CreateDirectory("a/b/c")` to descend, use [`NestedPath.TrySplit`](../src/FileHub/NestedPath.cs) inside your `CreateDirectory` / `TryOpenDirectory` and recurse. Respect [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) on the hub for cost-optimised backends.
+If you want `CreateDirectory("a/b/c")` to descend, use `NestedPath.TrySplit` inside your `CreateDirectory` / `TryOpenDirectory` and recurse. Respect [`DirectoryPathMode`](API#directorypathmode) on the hub for cost-optimised backends.
 
 ## Cached metadata
 
@@ -128,7 +128,7 @@ Drivers whose state is already authoritative in process (Memory) or tracked by t
 
 ## Lazy open-or-create
 
-If your backend lets you produce a file/directory handle without a server round-trip, override `OpenOrCreateChildFile` / `OpenOrCreateChildDirectory` (the hooks called by `OpenFile(name, createIfNotExists: true)` / `OpenDirectory(name, createIfNotExists: true)`) to skip the probe entirely and return a *stub*:
+If your backend lets you produce a directory handle without a server round-trip, override `OpenOrCreateChildDirectory` (the hook called by `OpenDirectory(name, createIfNotExists: true)` and the descent step of nested `CreateFile`/`OpenFile`) to skip the probe entirely. For files, override `CreateFile` and `TryOpenFile` to return a *stub* directly:
 
 - The file stub starts with `Length = -1`, default timestamps, empty metadata.
 - Writes materialise it; `Exists()` triggers the first stat; reads from a never-materialised stub return 0 bytes.
@@ -207,6 +207,6 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] Optional: real async rail for network-bound backends
 - [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
 - [ ] Optional: `ILazyLoad` on file classes that can be returned in an unloaded state
-- [ ] Optional: override `OpenOrCreateChildFile` / `OpenOrCreateChildDirectory` for zero-call open-or-create
+- [ ] Optional: override `OpenOrCreateChildDirectory` (and return file stubs from `CreateFile`/`TryOpenFile`) for zero-call open-or-create
 - [ ] Optional: `IUrlAccessible` on the file class
 - [ ] Optional: `Dispose()` overridden for unmanaged resources

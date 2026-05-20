@@ -25,7 +25,7 @@ hub.Root.OpenFile("..\\..\\etc\\passwd");     // FileHubException
 
 ### Nested paths
 
-`CreateDirectory("a/b/c")` and `TryOpenDirectory("a/b/c", out _)` split on `/` and `\` via [`NestedPath.TrySplit`](../src/FileHub/NestedPath.cs). Absolute paths, `.`, and `..` segments throw `FileHubException`. The cost of the descent is controlled by [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode).
+`CreateDirectory("a/b/c")` and `TryOpenDirectory("a/b/c", out _)` split on `/` and `\` via `NestedPath.TrySplit`. Absolute paths, `.`, and `..` segments throw `FileHubException`. The cost of the descent is controlled by [`DirectoryPathMode`](API#directorypathmode).
 
 ### Per-driver
 

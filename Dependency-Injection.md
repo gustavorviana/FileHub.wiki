@@ -21,9 +21,9 @@ Registers two services pointing at the same instance: `ILocalFileHub` and `IFile
 
 | Overload | Registers | Use |
 |---|---|---|
-| `AddFileHub<T>(Func<IServiceProvider, T>, ServiceLifetime?)` | `T` + `IFileHub` | Driver-typed injection (e.g. `ILocalFileHub`). Default singleton. |
+| `AddFileHub<T>(Func<IServiceProvider, T>, ServiceLifetime = Singleton)` | `T` + `IFileHub` | Driver-typed injection (e.g. `ILocalFileHub`). Default singleton. |
 | `AddFileHub<T>(T instance)` | `T` + `IFileHub` (singleton) | Prebuilt instance. |
-| `AddFileHub(Func<IServiceProvider, IFileHub>, ServiceLifetime?)` | `IFileHub` only | Driver-agnostic consumer code. |
+| `AddFileHub(Func<IServiceProvider, IFileHub>, ServiceLifetime = Singleton)` | `IFileHub` only | Driver-agnostic consumer code. |
 | `AddFileHub(IFileHub instance)` | `IFileHub` (singleton) | Prebuilt instance, no typed slot. |
 
 ```csharp

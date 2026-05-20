@@ -5,13 +5,37 @@
 ```bash
 dotnet add package FileHub                      # core (Local + Memory)
 dotnet add package FileHub.DependencyInjection  # MS.Extensions.DI helpers
+dotnet add package FileHub.AmazonS3             # AWS S3 driver
 dotnet add package FileHub.OracleObjectStorage  # OCI driver
 dotnet add package FileHub.Ftp                  # FTP driver (FluentFTP)
 ```
 
 Targets `netstandard2.0;net8.0`. Core has zero external dependencies.
 
-## Create a hub
+## Register with DI (recommended)
+
+```csharp
+using FileHub.DependencyInjection;
+using FileHub.Local;
+
+services.AddFileHub<ILocalFileHub>(sp => new LocalFileHub(@"C:\data"));
+```
+
+Then inject `IFileHub` (or the driver-typed `ILocalFileHub`) anywhere:
+
+```csharp
+public class ReportService(IFileHub hub)
+{
+    public void Save(string name, string body)
+        => hub.Root.CreateFile(name).SetText(body);
+}
+```
+
+Backend-agnostic consumer code, driver decided at composition root. Swap to `MemoryFileHub` in tests, `AmazonS3FileHub` in prod — no service change. More patterns: [Dependency injection](Dependency-Injection).
+
+## Or construct directly
+
+For one-off scripts, console apps, or library code that doesn't run under a DI container:
 
 ```csharp
 using FileHub.Local;
@@ -67,7 +91,7 @@ var target = hub.Root.CreateDirectory("2026/01/invoices");
 if (hub.Root.TryOpenDirectory("2026/01", out var jan)) { /* ... */ }
 ```
 
-See [`DirectoryPathMode`](Driver-Oracle-Object-Storage#directory-path-mode) for the cost trade-off on cloud drivers.
+See [`DirectoryPathMode`](API#directorypathmode) for the cost trade-off on cloud drivers.
 
 ## List, rename, move, copy, delete
 

@@ -39,16 +39,18 @@ More patterns: [Testing](Testing).
 
 ## Name matching
 
-`GetFiles` / `GetDirectories` understand:
+`GetFiles` / `GetDirectories` use Win32-style glob, aligned with what `LocalFile` accepts. Tests against `MemoryFileHub` match prod behaviour against `LocalFileHub`.
 
-| Pattern | Behaviour |
+| Pattern | Matches |
 |---|---|
 | `*`, `*.*` | everything |
-| `*suffix` | ends-with (case-insensitive) |
-| `prefix*` | starts-with (case-insensitive) |
-| `name` (exact) | strict equality |
+| `*.txt` | suffix |
+| `report_*` | prefix |
+| `q?.pdf` | single-char wildcard (e.g. `q1.pdf`, `q4.pdf`) |
+| `[abc]*.log` | character class — names starting with `a`, `b`, or `c` |
+| `name` (no wildcards) | exact, case-insensitive |
 
-Local uses `DirectoryInfo.GetFiles` globbing — more expressive, but different. Write tests to match the driver you ship against.
+All matching is case-insensitive. `?` and `*` cannot match path separators (separators don't appear in a single directory's listing anyway).
 
 ## Existence probes
 

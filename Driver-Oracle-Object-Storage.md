@@ -6,8 +6,8 @@ Driver for Oracle Cloud Infrastructure (OCI) Object Storage. Ships in the `FileH
 using FileHub.OracleObjectStorage;
 
 using var hub = OracleObjectStorageFileHub.FromConfigFile(
-    rootPath:   "archive/2026",
-    bucketName: "reports");
+    bucketName: "reports",
+    rootPath:   "archive/2026");
 ```
 
 Always `using` or register as a singleton — the hub owns the SDK HTTP client by default.
@@ -16,18 +16,21 @@ Always `using` or register as a singleton — the hub owns the SDK HTTP client b
 
 Both a sync and async factory exist for each construction style. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
 
+All factories follow the convention `(bucketName, rootPath, …)` — bucket is required, rootPath defaults to empty (whole bucket).
+
 | Sync | Async | Use |
 |---|---|---|
-| `FromConfigFile(rootPath, bucketName, configFilePath?, profile?, pathMode?)` | `FromConfigFileAsync(...)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
-| `FromProvider(rootPath, bucketName, IAuthenticationDetailsProvider, regionId, pathMode?)` | `FromProviderAsync(...)` | Explicit provider — instance/resource principals, custom auth. |
+| `FromConfigFile(bucketName, rootPath?, configFilePath?, profile?, pathMode?)` | `FromConfigFileAsync(...)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
+| `FromProvider(bucketName, rootPath, IAuthenticationDetailsProvider, regionId, pathMode?)` | `FromProviderAsync(...)` | Explicit provider — instance/resource principals, custom auth. |
+| `FromProvider(bucketName, rootPath, ConfigFileAuthenticationDetailsProvider, pathMode?)` | `FromProviderAsync(...)` | Same as above but takes a `ConfigFileAuthenticationDetailsProvider` directly — region is read from `provider.Region.RegionId`, so you don't repeat it. |
 | `FromClient(bucketName, rootPath, ObjectStorageClient, regionId, namespace, pathMode?)` | `FromClientAsync(...)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
 
 All factories default `pathMode` to `DirectoryPathMode.Direct` (see below). When `rootPath` is not empty, the factory ensures the prefix marker exists on the bucket (creating it if missing) before returning.
 
 ```csharp
 var hub = await OracleObjectStorageFileHub.FromProviderAsync(
-    rootPath:   "archive/2026",
     bucketName: "reports",
+    rootPath:   "archive/2026",
     provider:   new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
     regionId:   "sa-saopaulo-1");
 ```
@@ -167,8 +170,8 @@ hub.Root.CreateDirectory("2026/01/invoices");
 
 // Opt into intermediate markers if downstream tooling expects them
 var verbose = OracleObjectStorageFileHub.FromConfigFile(
-    rootPath:   "tenants/acme",
     bucketName: "reports",
+    rootPath:   "tenants/acme",
     pathMode:   DirectoryPathMode.OpenIntermediates);
 ```
 
@@ -311,7 +314,9 @@ The same applies to the cleanup phase of `dir.Rename` and `dir.MoveTo` — when 
 
 ```csharp
 services.AddFileHub<IOracleObjectStorageFileHub>(sp =>
-    OracleObjectStorageFileHub.FromConfigFile("reports", "2026"));
+    OracleObjectStorageFileHub.FromConfigFile(
+        bucketName: "reports",
+        rootPath:   "archive/2026"));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).
@@ -320,5 +325,5 @@ For multiple buckets, use named hubs — see [Dependency Injection](Dependency-I
 
 | Factory | Owns the SDK client? |
 |---|---|
-| `FromConfigFile`, `FromProvider` | Yes — `Dispose()` closes it. |
+| `FromConfigFile`, `FromProvider` (both overloads) | Yes — `Dispose()` closes it. |
 | `FromClient` | No — caller owns it; hub disposal is a no-op on it. |

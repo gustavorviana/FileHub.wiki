@@ -17,3 +17,4 @@
 - [Security](Security)
 - [Dependency injection](Dependency-Injection)
 - [Testing](Testing)
+- [FAQ / Troubleshooting](FAQ)

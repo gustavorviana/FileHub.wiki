@@ -63,6 +63,22 @@ Four ways in and out of a file:
 | Bytes | `ReadAllBytes()` / `SetBytes(b)` | `ReadAllBytesAsync(ct)` / `SetBytesAsync(b, ct)` |
 | Read stream | `GetReadStream()` | `GetReadStreamAsync(ct)` |
 | Write stream | `GetWriteStream()` | `GetWriteStreamAsync(ct)` |
+| Pipe out (file → stream) | `CopyToStream(dest)` | `CopyToStreamAsync(dest, ct)` |
+| Pipe in (stream → file)  | `CopyFromStream(src)` | `CopyFromStreamAsync(src, ct)` |
+
+### Progress reporting
+
+Each `CopyToStream` / `CopyFromStream` overload accepts an optional `IProgress<TransferStatus>`:
+
+```csharp
+var progress = new Progress<TransferStatus>(s =>
+    Console.WriteLine($"{s.BytesTransferred}/{s.TotalBytes}"));
+
+await file.CopyToStreamAsync(output, progress, ct);
+await file.CopyFromStreamAsync(input, progress, ct);
+```
+
+`CopyFromStream` reads from `source.Length` for the total — pass a seekable stream when you want a populated `TotalBytes`. `CopyTo` uses `FileEntry.Length`.
 
 ### Large-file streaming
 
