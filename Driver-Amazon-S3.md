@@ -8,37 +8,50 @@ Driver for AWS S3 **General Purpose Buckets**. Ships in the `FileHub.AmazonS3` p
 using Amazon.Runtime;
 using FileHub.AmazonS3;
 
-using var hub = AmazonS3FileHub.FromCredentials(
-    bucketName:  "reports",
-    rootPath:    "archive/2026",
-    credentials: new BasicAWSCredentials(key, secret),
-    region:      "us-east-1");
+using var hub = AmazonS3FileHub.Create(
+    S3HubOptions.FromCredentials(
+        bucketName:  "reports",
+        credentials: new BasicAWSCredentials(key, secret),
+        region:      "us-east-1",
+        rootPath:    "archive/2026"));
 ```
 
 Always `using` or register as a singleton — the hub owns the AWSSDK HTTP client by default.
 
-## Factories
+## Construction
 
-Each construction style has a sync and an async variant. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` to avoid blocking.
+Two layers:
 
-All factories follow the convention `(bucketName, rootPath, …)` — bucket is required, rootPath is a refinement that defaults to empty (whole bucket).
+- **`S3HubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
+- **`new S3HubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
 
-| Sync | Async | Use |
-|---|---|---|
-| `FromProfile(bucketName, rootPath?, profile?, region?, pathMode?)` | `FromProfileAsync(...)` | Reads `~/.aws/credentials` (+ `~/.aws/config` for the region if absent). |
-| `FromCredentials(bucketName, rootPath, AWSCredentials, region, pathMode?)` | `FromCredentialsAsync(...)` | Explicit `AWSCredentials` — IAM role, instance profile, env vars, STS. |
-| `FromClient(bucketName, rootPath, IAmazonS3, region, pathMode?)` | `FromClientAsync(...)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
-| `FromClient(bucketName, rootPath, AmazonS3Client, pathMode?)` | `FromClientAsync(...)` | Same as above but takes an `AmazonS3Client` directly — region is read from the client's `Config.RegionEndpoint`, so you don't repeat it. |
+Both produce an `S3HubOptions` passed to `AmazonS3FileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
 
-All factories default `pathMode` to `DirectoryPathMode.Direct`. When `rootPath` is not empty the factory ensures the prefix marker exists on the bucket (creating it if missing) before returning.
+### Auth strategies
+
+| Factory | Required | Optional | Use |
+|---|---|---|---|
+| `S3HubOptions.FromProfile(bucketName, profile?, region?, rootPath?, pathMode?)` | `bucketName` | `profile` (default `"default"`), `region` (read from profile when omitted), `rootPath`, `pathMode` | Reads `~/.aws/credentials`. Hub creates and owns the SDK client. |
+| `S3HubOptions.FromCredentials(bucketName, credentials, region, rootPath?, pathMode?)` | `bucketName`, `credentials`, `region` | `rootPath`, `pathMode` | Explicit `AWSCredentials` (IAM role, instance profile, env vars, STS). Hub creates and owns the SDK client. |
+| `S3HubOptions.FromClient(bucketName, IAmazonS3, region, rootPath?, pathMode?)` | `bucketName`, `client`, `region` | `rootPath`, `pathMode` | Reuse an existing `IAmazonS3`. Caller keeps ownership; hub disposal is a no-op. |
+| `S3HubOptions.FromClient(bucketName, AmazonS3Client, rootPath?, pathMode?)` | `bucketName`, `client` | `rootPath`, `pathMode` | Same as above but takes an `AmazonS3Client` directly — region is read from `client.Config.RegionEndpoint`. |
+
+`pathMode` defaults to `DirectoryPathMode.Direct`. When `rootPath` is not empty the factory ensures the prefix marker exists on the bucket before returning.
 
 ```csharp
-var hub = await AmazonS3FileHub.FromProfileAsync(
-    bucketName: "reports",
-    rootPath:   "archive/2026",
-    profile:    "prod",
-    region:     "sa-east-1");
+// Profile (~/.aws/credentials)
+var hub = await AmazonS3FileHub.CreateAsync(
+    S3HubOptions.FromProfile("reports", profile: "prod", region: "sa-east-1", rootPath: "archive/2026"));
+
+// Explicit credentials
+var hub = AmazonS3FileHub.Create(
+    S3HubOptions.FromCredentials("reports", new BasicAWSCredentials(key, secret), "us-east-1"));
+
+// Reuse a pre-configured client (region from AmazonS3Client.Config)
+var hub = AmazonS3FileHub.Create(S3HubOptions.FromClient("reports", existingAmazonS3Client));
 ```
+
+> The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(S3HubOptions.FromX(...))`.
 
 ## Interface
 
@@ -211,9 +224,9 @@ if (file is IUrlAccessible url)
 
 ## Metadata refresh
 
-`AmazonS3File` and `AmazonS3Directory` implement [`IRefreshable`](API#irefreshable). `AmazonS3File` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) and the `file.Metadata` snapshot return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync. Writes update the cached length/timestamp client-side and clear `Metadata.IsModified` so the common `SetBytes → file.Length` flow works without a refresh.
+`AmazonS3File` and `AmazonS3Directory` implement [`IRefreshable`](API#irefreshable). `AmazonS3File` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync. Writes update the cached length/timestamp client-side so the common `SetBytes → file.Length` flow works without a refresh.
 
-`LastWriteTimeUtc` reads S3's native `LastModified` header from the last `HEAD`/`LIST` response. `Refresh()` fires a `HEAD` and reloads: `Length`, `CreationTimeUtc`, `LastWriteTimeUtc`, `Metadata.ContentType`, `Metadata.StorageClass`, `Metadata.ServerSideEncryption`, `Metadata.Tags` — all from the same HEAD response, no extra round-trips. After `Refresh`, `Metadata.IsModified` is `false`.
+`LastWriteTimeUtc` reads S3's native `LastModified` header from the last `HEAD`/`LIST` response. `Refresh()` fires a `HEAD` and reloads `Length`, `CreationTimeUtc`, `LastWriteTimeUtc`, and the metadata snapshot returned by [`GetMetadataAsync`](#metadata) (`ContentType`, `CacheControl`, `StorageClass`, `ServerSideEncryption`, `Tags`) — all from the same HEAD response, no extra round-trips.
 
 ```csharp
 var file = hub.Root.OpenFile("report.pdf");
@@ -223,7 +236,7 @@ await ((IRefreshable)file).RefreshAsync(ct);
 
 ## Operations reference
 
-This section documents exactly what each operation does — the AWS calls issued, how metadata flows, and every edge case. The "metadata behavior" column cross-references the [Metadata](#metadata) section for the `IsModified` flag.
+This section documents exactly what each operation does — the AWS calls issued, how metadata flows, and every edge case. The "metadata on destination" column cross-references the [Metadata](#metadata) section.
 
 S3 has **no atomic rename primitive**. Every name-changing operation in this driver boils down to **copy + delete**.
 
@@ -232,13 +245,16 @@ S3 has **no atomic rename primitive**. Every name-changing operation in this dri
 | Operation | S3 calls | Metadata on destination |
 |---|---|---|
 | `CreateFile(name)` | 1 × `PutObject` (empty body, no metadata headers) | Destination created with bucket defaults (no SC, no SSE, no Content-Type, no user-metadata). |
-| `SetBytes(bytes)` / `SetText(...)` / `GetWriteStream()` | 1 × `PutObject` (on stream dispose / method return) | If `file.Metadata.IsModified` → values applied via `PutObject` headers (`Content-Type`, `x-amz-storage-class`, `x-amz-server-side-encryption`, `x-amz-meta-*`). If not → headers omitted, bucket defaults apply. After success, `IsModified` resets to `false`. |
-| `Rename("new.txt")` | 1 × `CopyObject` (same bucket) + 1 × `DeleteObject` (old key) | If `IsModified` → `MetadataDirective = REPLACE` with staged values. If not → `CopyObject` default (`COPY`): destination **inherits source metadata** (including source SC/SSE/Content-Type/user-metadata). After success, `IsModified` resets. |
-| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `CopyObject` issued by the **destination client** | Same rule as Rename: `IsModified` gates `REPLACE` vs default `COPY` (inherit). Destination file returned has a **fresh, empty metadata snapshot** (not populated from source) — call `Refresh()` on the returned file if you need its state. |
-| `CopyTo(dir, name)` — **different credentials** | Base fallback: 1 × `GetObject` + 1 × `PutObject` on destination (stream copy through client) | No `REPLACE` path. `IsModified` on the source is **ignored**. Destination is created via `CreateFile` + `PutObject` with no metadata headers → bucket defaults. |
+| `SetBytes(bytes)` / `SetText(...)` / `GetWriteStream()` (no options) | 1 × `PutObject` (on stream dispose / method return) | No metadata headers — bucket defaults apply. |
+| `SetBytes(bytes, options)` / `SetText(..., options)` / `GetWriteStream(options)` | 1 × `PutObject` (on stream dispose / method return) | Values from [`S3WriteOptions`](#metadata) applied as `PutObject` headers (`Content-Type`, `Cache-Control`, `x-amz-storage-class`, `x-amz-server-side-encryption`, `x-amz-meta-*`). Unset fields fall back to bucket defaults. |
+| `Rename("new.txt")` | 1 × `CopyObject` (same bucket, default `COPY`) + 1 × `DeleteObject` (old key) | Destination **inherits source metadata** (Content-Type, Cache-Control, SC, SSE, user-metadata) via `CopyObject` default `COPY`. |
+| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `CopyObject` (default `COPY`) issued by the **destination client** | Destination **inherits source metadata**. The destination file returned carries the source's known `Length` but an empty metadata snapshot — call `Refresh()` / `GetMetadata()` on it if you need its state. |
+| `CopyTo(dir, name)` — **different credentials** | Base fallback: 1 × `GetObject` + 1 × `PutObject` on destination (stream copy through client) | Destination created via `CreateFile` + `PutObject` with no metadata headers → bucket defaults. Source metadata is **not** forwarded. |
 | `MoveTo(dir, name)` — same credentials | Same as `CopyTo` + 1 × `DeleteObject` on source | Same as CopyTo. |
 | `MoveTo(dir, name)` — different credentials | Base fallback: stream copy + `DeleteObject` | Same as cross-credential CopyTo + delete. |
-| `Delete()` | 1 × `DeleteObject` | N/A — metadata snapshot stays on the handle (stale), `Length` resets to -1. |
+| `Delete()` | 1 × `DeleteObject` | N/A — `Length` resets to -1. |
+
+There is no `MetadataDirective = REPLACE` path: every `CopyObject` this driver issues uses the default `COPY`, so copies/renames/moves always inherit the source's metadata. Metadata is set only at write time via [`S3WriteOptions`](#metadata).
 
 **Cross-region note.** `CopyObject` is always issued through the **destination's** client so the request hits the destination's region endpoint. Required for cross-region routing, harmless for same-region. Copying `us-east-1` → `eu-west-1` under same credentials is still server-side (no byte transfer through your process).
 
@@ -252,11 +268,11 @@ srcDir.OpenFile("report.pdf").MoveTo(dstDir, "report.pdf");
 // Cross-bucket with same credentials — still server-side CopyObject.
 hubA.Root.OpenFile("report.pdf").MoveTo(hubB.Root, "report.pdf");
 
-// Update metadata of existing object without re-uploading bytes:
-var file = (AmazonS3File)hub.Root.OpenFile("doc.pdf");
-file.Refresh();                          // load current metadata
-file.Metadata.StorageClass = "GLACIER";  // stage change (IsModified = true)
-file.CopyTo(file.Parent, file.Name);     // self-copy with REPLACE → metadata updated
+// Change an object's storage class — re-uploads the bytes with S3WriteOptions.
+// (There is no metadata-only update path; see the Metadata section.)
+var file = hub.Root.OpenFile("doc.pdf");
+var bytes = file.ReadAllBytes();
+file.SetBytes(bytes, new S3WriteOptions { StorageClass = "GLACIER" });
 ```
 
 **Atomicity.** None of the copy+delete paths are atomic. Between the copy and the delete the object exists at both keys; a crash in that window leaves the source behind. Readers should treat the new key as the source of truth once the call returns.
@@ -268,14 +284,14 @@ Directories are just a prefix (see [bucket → filesystem mapping](#bucket--file
 | Operation | S3 calls | Metadata on destination objects |
 |---|---|---|
 | `CreateDirectory(name)` | 1 × `PutObject` (empty body, key ending in `/`, `Content-Type: application/x-directory`) | Marker object only. No user-metadata applied. |
-| `dir.Rename("newName")` | For each object N under the prefix: 1 × `CopyObject`. Then N+1 × `DeleteObject` (all objects under old prefix + old marker). | Each object's copy uses `CopyObject` default (`COPY`) — destination objects inherit their source's metadata. The driver does **not** apply `file.Metadata` for the children. |
+| `dir.Rename("newName")` | For each object N under the prefix: 1 × `CopyObject`. Then N+1 × `DeleteObject` (all objects under old prefix + old marker). | Each object's copy uses `CopyObject` default (`COPY`) — destination objects inherit their source's metadata. |
 | `dir.MoveTo(parent, "name")` — same credentials | Same mechanic as Rename, destination prefix under the target parent. | Same: per-object `COPY` (inherit). |
 | `dir.MoveTo(parent, "name")` — different credentials | Recursive: for each child → base fallback stream copy. Then source deleted. | No metadata forwarded — all destinations created with bucket defaults. |
 | `dir.CopyTo(parent, "name")` | N × `CopyObject` (same-credentials) or recursive stream copy (cross-credentials). | Same as MoveTo (per-object inherit for same-credentials; defaults for cross-credentials). |
 | `dir.Delete()` | List all objects under prefix + N × `DeleteObject`. | N/A. |
 | `dir.Delete(name)` | 1 × `DeleteObject` (if file) or recursive delete (if directory). | N/A. |
 
-Directory-level operations **do not** inspect `file.Metadata` for their children — there's no efficient way to know if each child has dirty state. If you need to apply metadata across many objects, iterate and call per-file operations.
+Directory-level operations forward each child via `CopyObject` default `COPY`, so children inherit their own source metadata. If you need to set new metadata across many objects, iterate and rewrite each with [`S3WriteOptions`](#metadata).
 
 A directory move with N files costs **N × `CopyObject` + N × `DeleteObject` + 1 × `DeleteObject`** (marker). Plan accordingly for large trees.
 
@@ -352,7 +368,7 @@ Writes go into an in-memory `MemoryStream`. On `Flush`/`Dispose` the buffer is i
 - **Whole file is held in memory** until dispose. A 2 GB write holds 2 GB of managed memory.
 - **5 GB hard limit** — S3 rejects single `PutObject` above 5 GB. Use multipart (below) for larger payloads.
 - `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream remains open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
-- Metadata: on `PutObject`, if `file.Metadata.IsModified` is true, the values are applied as headers and the flag clears. Otherwise no metadata headers are sent — bucket defaults apply.
+- Metadata: open the stream with `GetWriteStream(options)` to apply [`S3WriteOptions`](#metadata) as `PutObject` headers on commit. The options live with the stream — an abandoned write stream never affects a later write. Without options, no metadata headers are sent and bucket defaults apply.
 
 ### Write stream via multipart (`IMultipartUploadable.GetMultipartWriteStream`) — chunked
 
@@ -416,78 +432,122 @@ await signable.CompleteSignedMultipartUploadAsync(session.UploadId, clientReport
 
 Metadata behavior on signed multipart:
 
-- `BeginSignedMultipartUploadAsync` — if `file.Metadata.IsModified` is true, the staged values are sent on `CreateMultipartUpload` (so the final object picks them up on Complete). `IsModified` is **not** cleared here — only after `CompleteSignedMultipartUploadAsync` succeeds. If the remote client never completes and the backend calls `AbortSignedMultipartUploadAsync`, the dirty flag stays true (correctly reflecting "not synced yet") so the next op can retry.
-- `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags and clears `IsModified`.
-- `AbortSignedMultipartUploadAsync` — calls `AbortMultipartUpload`. `IsModified` is **not** touched (staged values were never applied).
+- Multipart uploads (both `IMultipartUploadable.GetMultipartWriteStream` and the signed `IMultipartUploadSignable` flow) do **not** accept [`FileWriteOptions`](API#filewriteoptions) today — the object is created on `CreateMultipartUpload` with bucket defaults (no Content-Type, SC, SSE, or user-metadata). If you need metadata on the object, use the regular write path (`SetBytes(bytes, options)` / `GetWriteStream(options)`).
+- `BeginSignedMultipartUploadAsync` — calls `CreateMultipartUpload` with no metadata headers.
+- `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags.
+- `AbortSignedMultipartUploadAsync` — calls `AbortMultipartUpload`.
 
 ## Metadata
 
-`AmazonS3File` implements [`IMetadataAware`](API#imetadataaware) with a typed `AmazonS3FileMetadata` surface. The snapshot is **mutable** and **dirty-tracked**: mutate the properties you want, and the driver applies them on the next alteration operation.
+`hub.Features.Metadata` is `true` for this driver. Metadata flows in one direction per phase:
 
-### Exposed fields
+- **Write** — pass [`S3WriteOptions`](API#filewriteoptions) (a subclass of `FileWriteOptions`) to any write overload. The values are applied as `PutObject` headers when the write commits.
+- **Read** — call [`GetMetadataAsync`](API#metadata) / `GetMetadata()`. It returns an `AmazonS3FileMetadata` (a subclass of `FileMetadata`); downcast to read `StorageClass` / `ServerSideEncryption`.
 
-| Property | S3 mapping | Notes |
+The read snapshot is **immutable** — there are no setters and no `IsModified` flag. To change an object's metadata you write it again with `S3WriteOptions` (which re-uploads the bytes); there is no metadata-only update path.
+
+### Writing metadata — `S3WriteOptions`
+
+```csharp
+public class S3WriteOptions : FileWriteOptions
+{
+    // inherited: ContentType, CacheControl, Metadata
+    public string StorageClass         { get; set; }
+    public string ServerSideEncryption { get; set; }
+}
+```
+
+| Field | S3 mapping | Notes |
 |---|---|---|
-| `file.Metadata.Tags` | `x-amz-meta-*` user-metadata | Free-form key/value. Case-insensitive keys. Mutations (add/remove/`[key] = ...`/clear) set `IsModified`. Up to ~2 KB total per AWS limits (driver doesn't enforce). |
-| `file.Metadata.ContentType` | `Content-Type` header | Any MIME type string. `null` = bucket default / omitted. |
-| `file.Metadata.StorageClass` | `x-amz-storage-class` header | `"STANDARD"`, `"STANDARD_IA"`, `"ONEZONE_IA"`, `"INTELLIGENT_TIERING"`, `"GLACIER"`, `"DEEP_ARCHIVE"`, `"GLACIER_IR"`. `null` = bucket default (typically `STANDARD`). |
-| `file.Metadata.ServerSideEncryption` | `x-amz-server-side-encryption` header | `"AES256"` (SSE-S3) or `"aws:kms"` (SSE-KMS). `null` = bucket default / no explicit header. |
+| `ContentType` | `Content-Type` header | Any MIME type string. `null` = bucket default / omitted. |
+| `CacheControl` | `Cache-Control` header | HTTP cache directive, e.g. `"public,max-age=3600"`. `null` = omitted. Applied on write and read back via `GetMetadataAsync`. |
+| `Metadata` | `x-amz-meta-*` user-metadata | Free-form key/value. Case-insensitive keys. Up to ~2 KB total per AWS limits (driver doesn't enforce). |
+| `StorageClass` | `x-amz-storage-class` header | `"STANDARD"`, `"STANDARD_IA"`, `"ONEZONE_IA"`, `"INTELLIGENT_TIERING"`, `"GLACIER"`, `"DEEP_ARCHIVE"`, `"GLACIER_IR"`. `null` = bucket default (typically `STANDARD`). |
+| `ServerSideEncryption` | `x-amz-server-side-encryption` header | `"AES256"` (SSE-S3) or `"aws:kms"` (SSE-KMS). `null` = bucket default / no explicit header. |
 
-### Dirty tracking
+```csharp
+var file = hub.Root.OpenFile("report.pdf");
 
-`FileMetadata` (base) exposes `IsModified`. It is set to `true` when any property setter changes a value or the `Tags` dict is mutated. Drivers clear it back to `false` after a successful apply on PutObject / CopyObject-with-REPLACE / CreateMultipartUpload.
+await file.SetBytesAsync(pdfBytes, new S3WriteOptions
+{
+    ContentType          = "application/pdf",
+    CacheControl         = "public,max-age=86400",
+    StorageClass         = "STANDARD_IA",
+    ServerSideEncryption = "AES256",
+    Metadata             = new Dictionary<string, string> { ["owner"] = "team-x" },
+}, ct);
+```
+
+Passing the base `FileWriteOptions` works too — the driver reads the shared fields and leaves `StorageClass` / `ServerSideEncryption` at bucket defaults. The options live with the write stream, so an abandoned write stream never affects a later write.
+
+### Reading metadata — `AmazonS3FileMetadata`
+
+```csharp
+public sealed class AmazonS3FileMetadata : FileMetadata
+{
+    // inherited (read-only): Tags, ContentType, CacheControl
+    public string StorageClass         { get; }
+    public string ServerSideEncryption { get; }
+}
+```
+
+```csharp
+var meta = await file.GetMetadataAsync(ct);
+Console.WriteLine(meta.ContentType);        // "application/pdf"
+Console.WriteLine(meta.Tags["owner"]);      // "team-x"
+
+if (meta is AmazonS3FileMetadata s3)
+{
+    Console.WriteLine(s3.StorageClass);          // "STANDARD_IA"
+    Console.WriteLine(s3.ServerSideEncryption);  // "AES256"
+}
+```
+
+`GetMetadataAsync` returns the cached snapshot when the driver already loaded it (a strict `OpenFile` / `TryOpenFile` that paid a HEAD), and fires a single HEAD otherwise.
 
 ### When the snapshot is populated
 
-| Moment | `file.Metadata` contents |
+| Moment | Snapshot contents |
 |---|---|
-| `Directory.CreateFile(name)` | Empty snapshot (`IsModified = false`). Destination was just created with bucket defaults. |
-| `Directory.TryOpenFile(name)` / `OpenFile(name)` | Populated from the HEAD the driver already fires to build the file entry — no extra round-trip. `IsModified = false`. |
-| `file.Refresh()` / `RefreshAsync()` | Re-fires HEAD, overwrites the snapshot from the server state. `IsModified = false`. |
-| After a successful write / copy / rename | `IsModified` is cleared (the staged values just shipped). Other fields stay at their last-known value until a `Refresh`. |
-| `GetFiles()` enumeration result | Snapshot is **not** populated — `ListObjectsV2` doesn't return per-object metadata. Call `Refresh` on the items you care about. |
+| `Directory.CreateFile(name)` | Empty. Destination was just created with bucket defaults. |
+| `Directory.TryOpenFile(name)` / `OpenFile(name)` | Populated from the HEAD the driver already fires to build the file entry — no extra round-trip. |
+| `file.Refresh()` / `RefreshAsync()` | Re-fires HEAD, replaces the snapshot from the server state. |
+| After a successful write with options | Replaced wholesale to reflect the applied options. |
+| `GetFiles()` enumeration result | Empty — `ListObjectsV2` doesn't return per-object metadata. `GetMetadataAsync` fires a HEAD on first access. |
 
-### How each alteration op applies metadata
+### How each operation handles metadata
 
-See the [Operations reference](#operations-reference) for the per-operation table. The rule is uniform:
+See the [Operations reference](#operations-reference) for the per-operation table. The rules:
 
-- **`IsModified == false`** → driver sends no metadata headers. `PutObject` uses bucket defaults; `CopyObject` uses `MetadataDirective = COPY` and the destination **inherits source metadata**.
-- **`IsModified == true`** → driver sends the staged values. `PutObject` applies them as headers; `CopyObject` uses `MetadataDirective = REPLACE` with the staged values (and `StorageClass`/`ServerSideEncryption` are set on the destination independently of the directive). After success, `IsModified` resets to `false`.
+- **Write with `S3WriteOptions`** → values applied as `PutObject` headers. Unset fields fall back to bucket defaults.
+- **Write without options** → no metadata headers; bucket defaults apply.
+- **`CopyTo` / `MoveTo` / `Rename` (same credentials)** → `CopyObject` default `COPY`; the destination **inherits** every metadata field from the source. There is no `MetadataDirective = REPLACE` path.
+- **Cross-credential `CopyTo` / `MoveTo`** → stream copy through the client; destination created with bucket defaults (source metadata not forwarded).
 
-### Update metadata of an existing object (without re-uploading bytes)
+### Change an existing object's metadata
 
-S3's canonical way to change metadata is a **self-copy** with `MetadataDirective = REPLACE`. This driver exposes it as a natural `CopyTo`:
+There is no metadata-only update API — to change metadata you re-upload the object with `S3WriteOptions`:
 
 ```csharp
-var file = (AmazonS3File)hub.Root.OpenFile("report.pdf");
-// Snapshot already loaded from the HEAD inside OpenFile.
+var file = hub.Root.OpenFile("report.pdf");
+var bytes = file.ReadAllBytes();
 
-file.Metadata.StorageClass = "GLACIER";
-file.Metadata.Tags["archived"] = "2026-04";
+file.SetBytes(bytes, new S3WriteOptions
+{
+    StorageClass = "GLACIER",
+    Metadata     = new Dictionary<string, string> { ["archived"] = "2026-04" },
+});
 
-// Self-copy — same bucket, same key. Driver sees IsModified, issues
-// CopyObject with REPLACE. Zero byte transfer.
-file.CopyTo(file.Parent, file.Name);
+// After this PutObject: report.pdf is STANDARD→GLACIER and carries the new tag.
 ```
 
-After this call: the object at `report.pdf` has `StorageClass = GLACIER` and the new tag. `file.Metadata.IsModified` is `false` again.
-
-### What flows where — quick reference
-
-| Source of change | Destination picks up metadata how |
-|---|---|
-| Direct write to the source (`SetBytes`, stream, multipart) with `IsModified = true` | Applied as `PutObject` headers or `CreateMultipartUpload` params. |
-| `CopyTo` / `MoveTo` / `Rename`, source `IsModified = true` | `CopyObject` with `MetadataDirective = REPLACE`. |
-| `CopyTo` / `MoveTo`, source `IsModified = false` | `CopyObject` default `COPY`: destination server-side copies every metadata field from source. User-metadata, Content-Type, etc., transfer. `StorageClass`/`ServerSideEncryption` also carry unless the client passes an override (this driver doesn't). |
-| `dir.Rename` / `dir.MoveTo` / `dir.CopyTo` | Per-object `CopyObject` default `COPY` — each child inherits its own source metadata. `file.Metadata` is **not** consulted for children. |
-| Cross-credential `CopyTo` / `MoveTo` (falls back to stream copy) | Destination created via plain `PutObject` with no metadata headers — bucket defaults. `IsModified` on source is ignored. |
-| `CreateFile(name)` | No metadata headers — bucket defaults. |
+> ⚠️ **Atenção:** this re-uploads the bytes (a full `PutObject`). S3 has no header-only mutation that this driver exposes. For large objects, weigh the transfer cost against managing storage class via an S3 Lifecycle rule instead.
 
 ### Fields NOT exposed
 
 These S3 features exist but are not surfaced by the driver in v1. Configure them at the bucket level (default encryption, lifecycle, bucket tagging) or use the AWS SDK directly if you need per-object control:
 
-- **Object Tagging** (`PutObjectTagging` / `GetObjectTagging`) — separate API from user-metadata, up to 10 key/value pairs with different size limits. The `file.Metadata.Tags` above maps to **user-metadata**, not Object Tagging.
+- **Object Tagging** (`PutObjectTagging` / `GetObjectTagging`) — separate API from user-metadata, up to 10 key/value pairs with different size limits. The `Metadata` / `Tags` above map to **user-metadata**, not Object Tagging.
 - **Object versioning** — version-id-aware reads/writes, version listing.
 - **Object Lock** (retention, legal hold).
 - **ACLs** — we don't set `x-amz-acl` or grant headers; use bucket policies or the SDK directly.
@@ -498,20 +558,18 @@ These S3 features exist but are not surfaced by the driver in v1. Configure them
 
 ```csharp
 services.AddFileHub<IAmazonS3FileHub>(sp =>
-    AmazonS3FileHub.FromProfile(
-        bucketName: "reports",
-        rootPath:   "archive/2026",
-        region:     "us-east-1"));
+    AmazonS3FileHub.Create(
+        S3HubOptions.FromProfile("reports", region: "us-east-1", rootPath: "archive/2026")));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).
 
 ## Disposal
 
-| Factory | Owns the SDK client? |
+| Strategy | Owns the SDK client? |
 |---|---|
-| `FromProfile`, `FromCredentials` | Yes — `Dispose()` closes it. |
-| `FromClient` | No — caller owns it; hub disposal is a no-op on it. |
+| `Profile`, `Credentials` | Yes — hub creates the `AmazonS3Client` and disposes it on `Dispose()`. |
+| `Client` | No — caller owns it; hub disposal is a no-op on it. |
 
 ## Integration tests
 

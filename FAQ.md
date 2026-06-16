@@ -94,16 +94,18 @@ using (var w = file.GetWriteStream()) { /* write */ }  // OK — first one dispo
 
 Object storage has no native "delete prefix" primitive — the driver lists every object and issues one `DeleteObject` per key. Cost grows linearly with object count. For large prefixes, prefer an S3 Lifecycle rule / OCI Lifecycle policy instead. Details: [S3 → Recursive delete cost](Driver-Amazon-S3#recursive-delete-cost--avoid-for-large-prefixes), [OCI → Recursive delete cost](Driver-Oracle-Object-Storage#recursive-delete-cost--avoid-for-large-prefixes).
 
-### How do I update an object's metadata without re-uploading the bytes?
+### How do I change an object's metadata or storage class?
 
-Self-copy with the modified metadata. The driver detects `IsModified` and uses `CopyObject` with `MetadataDirective = REPLACE` — zero byte transfer.
+There is no metadata-only update API. Write the object again with [`FileWriteOptions`](API#filewriteoptions) (or the S3 subclass `S3WriteOptions`) — this re-uploads the bytes with the new metadata applied. Check `hub.Features.Metadata` first; `Local` and `FTP` ignore the options.
 
 ```csharp
-var file = (AmazonS3File)hub.Root.OpenFile("doc.pdf");
-file.Refresh();
-file.Metadata.StorageClass = "GLACIER";
-file.CopyTo(file.Parent, file.Name);   // 1 CopyObject, 0 bytes transferred
+var file = hub.Root.OpenFile("doc.pdf");
+var bytes = file.ReadAllBytes();
+
+file.SetBytes(bytes, new S3WriteOptions { StorageClass = "GLACIER" });   // 1 PutObject
 ```
+
+For storage-class transitions on large or many objects, prefer an S3 Lifecycle rule (background, no byte transfer through your process) over re-uploading — see [S3 → Fields NOT exposed](Driver-Amazon-S3#fields-not-exposed).
 
 ### Pagination on cloud drivers is slow past page 10 — why?
 

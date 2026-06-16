@@ -5,35 +5,59 @@ Driver for Oracle Cloud Infrastructure (OCI) Object Storage. Ships in the `FileH
 ```csharp
 using FileHub.OracleObjectStorage;
 
-using var hub = OracleObjectStorageFileHub.FromConfigFile(
-    bucketName: "reports",
-    rootPath:   "archive/2026");
+using var hub = OracleObjectStorageFileHub.Create(
+    OciHubOptions.FromConfigFile(bucketName: "reports", rootPath: "archive/2026"));
 ```
 
 Always `using` or register as a singleton — the hub owns the SDK HTTP client by default.
 
-## Factories
+## Construction
 
-Both a sync and async factory exist for each construction style. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
+Two layers:
 
-All factories follow the convention `(bucketName, rootPath, …)` — bucket is required, rootPath defaults to empty (whole bucket).
+- **`OciHubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
+- **`new OciHubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
 
-| Sync | Async | Use |
-|---|---|---|
-| `FromConfigFile(bucketName, rootPath?, configFilePath?, profile?, pathMode?)` | `FromConfigFileAsync(...)` | Reads `~/.oci/config` (or the file you pass). Region comes from the profile. |
-| `FromProvider(bucketName, rootPath, IAuthenticationDetailsProvider, regionId, pathMode?)` | `FromProviderAsync(...)` | Explicit provider — instance/resource principals, custom auth. |
-| `FromProvider(bucketName, rootPath, ConfigFileAuthenticationDetailsProvider, pathMode?)` | `FromProviderAsync(...)` | Same as above but takes a `ConfigFileAuthenticationDetailsProvider` directly — region is read from `provider.Region.RegionId`, so you don't repeat it. |
-| `FromClient(bucketName, rootPath, ObjectStorageClient, regionId, namespace, pathMode?)` | `FromClientAsync(...)` | Reuse an existing SDK client. **Caller owns it**; hub disposal is a no-op on it. |
+Both produce an `OciHubOptions` passed to `OracleObjectStorageFileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
 
-All factories default `pathMode` to `DirectoryPathMode.Direct` (see below). When `rootPath` is not empty, the factory ensures the prefix marker exists on the bucket (creating it if missing) before returning.
+### Auth strategies
+
+| Factory | Required | Optional | Use |
+|---|---|---|---|
+| `OciHubOptions.FromConfigFile(bucketName, profile?, configFilePath?, rootPath?, pathMode?)` | `bucketName` | `profile` (default `"DEFAULT"`), `configFilePath` (default `~/.oci/config`), `rootPath`, `pathMode` | Region from profile, namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OciHubOptions.FromProvider(bucketName, IAuthenticationDetailsProvider, regionId, rootPath?, pathMode?)` | `bucketName`, `provider`, `regionId` | `rootPath`, `pathMode` | Instance principals, resource principals, custom. Namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OciHubOptions.FromProvider(bucketName, ConfigFileAuthenticationDetailsProvider, rootPath?, pathMode?)` | `bucketName`, `provider` | `rootPath`, `pathMode` | Region read from `provider.Region.RegionId` — no need to repeat. |
+| `OciHubOptions.FromClient(bucketName, ObjectStorageClient, regionId, namespace, rootPath?, pathMode?)` | `bucketName`, `client`, `regionId`, `namespace` | `rootPath`, `pathMode` | Reuse an existing client. **`regionId` and `namespace` both required** (no auto-resolution path). Caller keeps ownership; hub disposal is a no-op. |
+
+`pathMode` defaults to `DirectoryPathMode.Direct`. When `rootPath` is not empty the factory ensures the prefix marker exists before returning.
 
 ```csharp
-var hub = await OracleObjectStorageFileHub.FromProviderAsync(
-    bucketName: "reports",
-    rootPath:   "archive/2026",
-    provider:   new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
-    regionId:   "sa-saopaulo-1");
+// Default ~/.oci/config + DEFAULT profile
+var hub = await OracleObjectStorageFileHub.CreateAsync(
+    OciHubOptions.FromConfigFile("reports", rootPath: "archive/2026"));
+
+// Custom profile
+var hub = OracleObjectStorageFileHub.Create(
+    OciHubOptions.FromConfigFile("reports", profile: "prod"));
+
+// Explicit provider
+var hub = await OracleObjectStorageFileHub.CreateAsync(
+    OciHubOptions.FromProvider(
+        "reports",
+        new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
+        regionId: "sa-saopaulo-1",
+        rootPath: "archive/2026"));
+
+// Reuse a pre-configured client
+var hub = OracleObjectStorageFileHub.Create(
+    OciHubOptions.FromClient(
+        "reports",
+        existingObjectStorageClient,
+        regionId:  "sa-saopaulo-1",
+        @namespace: tenancyNamespace));
 ```
+
+> The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(OciHubOptions.FromX(...))`.
 
 ## Interface
 
@@ -77,16 +101,16 @@ Callers that want either should call both — see [API → FileDirectory](API#fi
 
 ```csharp
 var file = hub.Root.OpenFile("reports/2026/q1.pdf", createIfNotExists: true);
-// 0 server calls. file.Length == -1, default timestamps, empty Metadata.
+// 0 server calls. file.Length == -1, default timestamps, empty metadata snapshot.
 
 if (file is ILazyLoad lazy)
     Console.WriteLine(lazy.IsLoaded);  // false
 ```
 
-- `Length = -1`, default timestamps, empty `Metadata`.
+- `Length = -1`, default timestamps, empty metadata snapshot (`GetMetadata()` returns empty until loaded).
 - `((ILazyLoad)file).IsLoaded == false`.
 - Writing materialises the object — **1 `PutObject`** (`SetBytes` / stream). On a successful commit, `IsLoaded` flips to `true`.
-- `Exists()` fires **1 HEAD**. On hit, the response populates `Length` / timestamps / `Metadata` and `IsLoaded` flips to `true`.
+- `Exists()` fires **1 HEAD**. On hit, the response populates `Length` / timestamps / the metadata snapshot and `IsLoaded` flips to `true`.
 - Reading bytes from a missing stub silently returns 0 bytes — call `Exists()` first if uncertain.
 - `TryOpenFileAsync` / `OpenFile(name)` (strict) return a *loaded* file: 1 HEAD up-front, `IsLoaded == true`.
 
@@ -169,10 +193,11 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 hub.Root.CreateDirectory("2026/01/invoices");
 
 // Opt into intermediate markers if downstream tooling expects them
-var verbose = OracleObjectStorageFileHub.FromConfigFile(
-    bucketName: "reports",
-    rootPath:   "tenants/acme",
-    pathMode:   DirectoryPathMode.OpenIntermediates);
+var verbose = OracleObjectStorageFileHub.Create(
+    OciHubOptions.FromConfigFile(
+        "reports",
+        rootPath: "tenants/acme",
+        pathMode: DirectoryPathMode.OpenIntermediates));
 ```
 
 Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
@@ -208,9 +233,33 @@ if (file is IUrlAccessible url)
 - `GetPublicUrl()` throws `InvalidOperationException` on private buckets.
 - `GetSignedUrl(TimeSpan)` creates a pre-authenticated request (PAR) and returns the full URL.
 
+## Metadata
+
+`hub.Features.Metadata` is `true` for this driver.
+
+- **Write** — pass [`FileWriteOptions`](API#filewriteoptions) to any write overload. OCI applies `ContentType`, `CacheControl`, and the `Metadata` user tags (as `opc-meta-*`) on the `PutObject` commit. `OciWriteOptions` (the OCI subclass) adds no extra fields yet — it's reserved for OCI-only knobs (e.g. storage tier). Drivers ignore fields they don't support; OCI honours all three base fields.
+- **Read** — call [`GetMetadataAsync`](API#metadata) / `GetMetadata()`. It returns a base `FileMetadata` (`ContentType`, `CacheControl`, `Tags`). There are no OCI-specific typed read fields today, so no downcast is needed.
+
+```csharp
+var file = hub.Root.OpenFile("report.pdf");
+
+await file.SetBytesAsync(pdfBytes, new FileWriteOptions
+{
+    ContentType  = "application/pdf",
+    CacheControl = "public,max-age=86400",
+    Metadata     = new Dictionary<string, string> { ["owner"] = "team-x" },
+}, ct);
+
+var meta = await file.GetMetadataAsync(ct);
+Console.WriteLine(meta.ContentType);     // "application/pdf"
+Console.WriteLine(meta.Tags["owner"]);   // "team-x"
+```
+
+The read snapshot is immutable; replacing metadata means writing the object again with `FileWriteOptions` (re-uploads the bytes). `CopyTo` / `MoveTo` / `Rename` preserve the source object's metadata. The driver keeps a private `_changedAt` tag for last-write bookkeeping; it's stripped from the user-facing `Tags`, so it never surfaces to consumers.
+
 ## Metadata refresh
 
-`OracleObjectStorageFile` and `OracleObjectStorageDirectory` implement [`IRefreshable`](API#irefreshable). `OracleObjectStorageFile` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync with the bucket. Writes through this driver update the cached length as bytes buffer, so the common `SetBytes → file.Length` flow works without a refresh.
+`OracleObjectStorageFile` and `OracleObjectStorageDirectory` implement [`IRefreshable`](API#irefreshable). `OracleObjectStorageFile` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync with the bucket. A `Refresh()` re-fires the HEAD and replaces the metadata snapshot returned by `GetMetadataAsync` along with the timestamps. Writes through this driver update the cached length as bytes buffer, so the common `SetBytes → file.Length` flow works without a refresh.
 
 ```csharp
 var file = hub.Root.OpenFile("report.pdf");
@@ -314,16 +363,15 @@ The same applies to the cleanup phase of `dir.Rename` and `dir.MoveTo` — when 
 
 ```csharp
 services.AddFileHub<IOracleObjectStorageFileHub>(sp =>
-    OracleObjectStorageFileHub.FromConfigFile(
-        bucketName: "reports",
-        rootPath:   "archive/2026"));
+    OracleObjectStorageFileHub.Create(
+        OciHubOptions.FromConfigFile("reports", rootPath: "archive/2026")));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).
 
 ## Disposal
 
-| Factory | Owns the SDK client? |
+| Strategy | Owns the SDK client? |
 |---|---|
-| `FromConfigFile`, `FromProvider` (both overloads) | Yes — `Dispose()` closes it. |
-| `FromClient` | No — caller owns it; hub disposal is a no-op on it. |
+| `Profile` / `ConfigFilePath` / `Provider` | Yes — hub creates the `ObjectStorageClient` and disposes it on `Dispose()`. |
+| `Client` | No — caller owns it; hub disposal is a no-op on it. |

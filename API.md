@@ -9,7 +9,8 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [IUrlAccessible](#iurlaccessible)
 - [IRefreshable](#irefreshable)
 - [ILazyLoad](#ilazyload)
-- [IMetadataAware](#imetadataaware)
+- [FileHubFeatures](#filehubfeatures)
+- [FileWriteOptions](#filewriteoptions)
 - [FileMetadata](#filemetadata)
 - [DirectoryPathMode](#directorypathmode)
 - [TransferStatus](#transferstatus)
@@ -22,11 +23,12 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 ```csharp
 public interface IFileHub
 {
-    FileDirectory Root { get; }
+    FileDirectory   Root     { get; }
+    FileHubFeatures Features { get; }
 }
 ```
 
-Entry point. `Root` is the sandbox; everything else is reached from it.
+Entry point. `Root` is the sandbox; everything else is reached from it. `Features` advertises the optional per-file capabilities the driver supports (metadata, append) — branch on it instead of casting to a capability interface. See [FileHubFeatures](#filehubfeatures).
 
 | Marker | Assembly |
 |---|---|
@@ -157,6 +159,42 @@ public abstract class FileEntry : FileSystemEntry
 | `CopyToStream(Stream)` / `CopyToStream(Stream, IProgress<TransferStatus>)` | `CopyToStreamAsync(Stream, ct)` / `CopyToStreamAsync(Stream, IProgress<TransferStatus>, ct)` |
 | `CopyFromStream(Stream)` / `CopyFromStream(Stream, IProgress<TransferStatus>)` | `CopyFromStreamAsync(Stream, ct)` / `CopyFromStreamAsync(Stream, IProgress<TransferStatus>, ct)` |
 
+### Write with options
+
+Every write entry point has an overload taking [`FileWriteOptions`](#filewriteoptions) — apply content type, cache-control, and per-object metadata at the moment the bytes are committed. Drivers without a native metadata surface ignore the options and write the bytes normally.
+
+| Sync | Async |
+|---|---|
+| `SetText(content, Encoding, FileWriteOptions)` | `SetTextAsync(content, Encoding, FileWriteOptions, ct)` |
+| `SetBytes(buffer, FileWriteOptions)` | `SetBytesAsync(buffer, FileWriteOptions, ct)` |
+| `GetWriteStream(FileWriteOptions)` | `GetWriteStreamAsync(FileWriteOptions, ct)` |
+| `CopyFromStream(Stream, FileWriteOptions)` / `CopyFromStream(Stream, FileWriteOptions, IProgress<TransferStatus>)` | `CopyFromStreamAsync(Stream, FileWriteOptions, ct)` / `CopyFromStreamAsync(Stream, FileWriteOptions, IProgress<TransferStatus>, ct)` |
+
+### Metadata
+
+| Sync | Async |
+|---|---|
+| `GetMetadata()` | `GetMetadataAsync(ct)` |
+
+`GetMetadata*` returns an immutable [`FileMetadata`](#filemetadata) snapshot. When the file was already loaded by an earlier op (a strict `OpenFile` / `TryOpenFile` that paid a HEAD), the cached snapshot is returned with no round-trip; otherwise the driver fires a single HEAD. Drivers without a per-object metadata surface return an empty snapshot. S3 returns an `AmazonS3FileMetadata` — downcast to read `StorageClass` / `ServerSideEncryption`.
+
+```csharp
+var file = hub.Root.OpenFile("report.pdf");
+
+// Write with metadata applied at commit time.
+await file.SetBytesAsync(bytes, new FileWriteOptions
+{
+    ContentType = "application/pdf",
+    CacheControl = "public,max-age=3600",
+    Metadata = new Dictionary<string, string> { ["owner"] = "team-x" },
+}, ct);
+
+// Read it back.
+var meta = await file.GetMetadataAsync(ct);
+Console.WriteLine(meta.ContentType);          // "application/pdf"
+Console.WriteLine(meta.Tags["owner"]);        // "team-x"
+```
+
 ### Lifecycle
 
 | Sync | Async |
@@ -270,7 +308,7 @@ Writes through the driver update the cached length as bytes stream, so the commo
 
 ## ILazyLoad
 
-Optional capability interface implemented by `FileEntry` types whose handles can be returned in an *unloaded* state — i.e. constructed without a server round-trip. Lets consumers detect whether the cached state (`Length`, `LastWriteTimeUtc`, `Metadata`, …) was actually populated from the store.
+Optional capability interface implemented by `FileEntry` types whose handles can be returned in an *unloaded* state — i.e. constructed without a server round-trip. Lets consumers detect whether the cached state (`Length`, `LastWriteTimeUtc`, the metadata snapshot, …) was actually populated from the store.
 
 ```csharp
 public interface ILazyLoad : IRefreshable
@@ -288,7 +326,7 @@ public interface ILazyLoad : IRefreshable
 
 Where unloaded handles come from on S3/OCI:
 
-- `OpenFile(name, createIfNotExists: true)` — returns a pending stub with `Length = -1`, default timestamps and an empty `Metadata`. No HEAD/PUT is fired until you write or call `Exists()`.
+- `OpenFile(name, createIfNotExists: true)` — returns a pending stub with `Length = -1`, default timestamps and an empty metadata snapshot. No HEAD/PUT is fired until you write or call `Exists()`.
 - `GetFiles(...)` — `LIST` doesn't return per-object metadata, so each entry starts unloaded.
 
 `IsLoaded` flips to `true` after any of: `Refresh()` / `RefreshAsync()`, an `Exists()` HEAD that hits, `TryOpenFile` resolving the entry, or a successful write commit.
@@ -300,7 +338,7 @@ var file = hub.Root.OpenFile("report.pdf", createIfNotExists: true);
 
 if (file is ILazyLoad lazy && !lazy.IsLoaded)
 {
-    // No HEAD has been fired yet — Length is -1, Metadata is empty.
+    // No HEAD has been fired yet — Length is -1, the metadata snapshot is empty.
     if (file.Exists())          // 1 HEAD; on hit, IsLoaded flips to true.
         Console.WriteLine(file.Length);
     else
@@ -310,51 +348,92 @@ if (file is ILazyLoad lazy && !lazy.IsLoaded)
 
 Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".
 
-## IMetadataAware
+## FileHubFeatures
 
-Optional capability interface implemented by `FileEntry` types whose backend has a native per-object metadata API. Exposes a mutable, dirty-tracked [`FileMetadata`](#filemetadata) surface.
+Advertises which optional per-file capabilities a driver supports. Returned by [`IFileHub.Features`](#ifilehub). Branch on these flags instead of casting to a capability interface.
 
 ```csharp
-public interface IMetadataAware
+public sealed class FileHubFeatures
 {
-    FileMetadata Metadata { get; }
+    public bool Metadata { get; }   // applies FileWriteOptions on writes + returns GetMetadataAsync fields
+    public bool Append   { get; }   // reserved — append is not surfaced through the public API yet
+
+    public FileHubFeatures(bool metadata = false, bool append = false);
+
+    public static FileHubFeatures None { get; }   // every capability false
 }
 ```
 
-| Driver | File implements it? |
-|---|---|
-| `LocalFile`, `MemoryFile`, `FtpFile` | No |
-| `AmazonS3File` | Yes (typed surface: `AmazonS3FileMetadata`) |
-| `OracleObjectStorageFile` | Yes |
-
-Usage: read current values via `file.Metadata`; mutate properties to stage changes; the driver applies them on the next alteration operation (`SetBytes`, `GetWriteStream`, `CopyTo`, `MoveTo`) when `IsModified` is `true`, then clears the flag.
+| Driver | `Metadata` | `Append` |
+|---|---|---|
+| `AmazonS3FileHub` | `true` | `false` |
+| `OracleObjectStorageFileHub` | `true` | `false` |
+| `MemoryFileHub` | `true` | `false` |
+| `LocalFileHub` | `false` (`None`) | `false` |
+| `FtpFileHub` | `false` (`None`) | `false` |
 
 ### Tiny example
 
 ```csharp
-if (file is IMetadataAware m)
+if (hub.Features.Metadata)
+    await file.SetBytesAsync(bytes, new FileWriteOptions { ContentType = "image/png" }, ct);
+else
+    await file.SetBytesAsync(bytes, ct);
+```
+
+## FileWriteOptions
+
+Options applied at write time by the `*Async(..., FileWriteOptions, ...)` overloads on [`FileEntry`](#fileentry). Drivers that don't support a field ignore it silently — they never throw. Check [`IFileHub.Features`](#ifilehub) to discover what a driver actually applies.
+
+```csharp
+public class FileWriteOptions
 {
-    m.Metadata.Tags["owner"] = "team-x";
-    file.CopyTo(file.Parent, file.Name);   // self-copy applies staged metadata
+    public string ContentType { get; set; }   // MIME type, e.g. "image/png"; null = driver default
+    public string CacheControl { get; set; }  // HTTP Cache-Control header; null = omit
+    public IReadOnlyDictionary<string, string> Metadata { get; set; }   // free-form key/value tags
 }
 ```
 
-Driver-specific typed fields (S3: `ContentType`, `StorageClass`, `ServerSideEncryption`) live on the driver subclass — see [Driver: Amazon S3 → Metadata](Driver-Amazon-S3#metadata).
+| Field | Type | Default | Maps to |
+|---|---|---|---|
+| `ContentType` | `string` | `null` (backend default) | `Content-Type` header |
+| `CacheControl` | `string` | `null` (omitted) | HTTP `Cache-Control` header |
+| `Metadata` | `IReadOnlyDictionary<string,string>` | `null` | Backend user-metadata (`x-amz-meta-*` on S3, OCI `opc-meta-*`) |
+
+Drivers backed by storage with extra per-object knobs expose a typed subclass — pass an instance of the subclass through the same parameter; the driver downcasts. S3 ships [`S3WriteOptions`](Driver-Amazon-S3#metadata) (adds `StorageClass`, `ServerSideEncryption`); OCI ships `OciWriteOptions` (no extra fields yet — reserved).
+
+### Tiny example
+
+```csharp
+await file.SetBytesAsync(bytes, new FileWriteOptions
+{
+    ContentType  = "application/pdf",
+    CacheControl = "public,max-age=86400",
+    Metadata     = new Dictionary<string, string> { ["owner"] = "team-x" },
+}, ct);
+```
+
+> 💡 **Dica:** there is no metadata-only update API. To change an object's metadata you write it again with `FileWriteOptions` — that re-uploads the bytes.
 
 ## FileMetadata
+
+Immutable read-only snapshot of a file's per-object metadata, returned by [`FileEntry.GetMetadataAsync`](#metadata). Each read returns a fresh snapshot — drivers replace it wholesale on refresh/write rather than mutating in place, so a snapshot a caller holds never changes underneath it.
 
 ```csharp
 public class FileMetadata
 {
-    public IDictionary<string, string> Tags     { get; }   // case-insensitive keys
-    public bool                        IsModified { get; }
+    public FileMetadata(
+        string contentType = null,
+        string cacheControl = null,
+        IReadOnlyDictionary<string, string> tags = null);
 
-    public void LoadSynced(IReadOnlyDictionary<string, string> tags); // driver-only
-    public void MarkSynced();                                          // driver-only
+    public IReadOnlyDictionary<string, string> Tags { get; }   // case-insensitive keys; read-only
+    public string ContentType  { get; }                         // null when not tracked / not set
+    public string CacheControl { get; }                         // null when not tracked / not set
 }
 ```
 
-`Tags` mutations (set/add/remove/clear) flip `IsModified` to `true`. Drivers clear it back to `false` after a successful apply (`PutObject` / `CopyObject REPLACE` / `CreateMultipartUpload`). Driver subclasses extend with typed properties — see [`AmazonS3FileMetadata`](Driver-Amazon-S3#metadata).
+There are **no** setters, **no** `IsModified` flag, and **no** `SetTags` — to change metadata, pass [`FileWriteOptions`](#filewriteoptions) to the next write call. Driver subclasses add read-only typed properties — see [`AmazonS3FileMetadata`](Driver-Amazon-S3#metadata) (adds `StorageClass`, `ServerSideEncryption`).
 
 ## DirectoryPathMode
 

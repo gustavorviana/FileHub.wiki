@@ -81,6 +81,27 @@ using (var w = f.GetWriteStream())
 using (var r = f.GetReadStream()) { /* ok */ }
 ```
 
+## Metadata
+
+`MemoryFileHub` reports `Features.Metadata == true` and keeps per-object metadata in memory, so it round-trips [`FileWriteOptions`](API#filewriteoptions) the same way the cloud drivers do — handy for testing metadata-dependent code without a real bucket.
+
+```csharp
+var f = hub.Root.CreateFile("img.bin");
+f.SetBytes(bytes, new FileWriteOptions
+{
+    ContentType  = "image/png",
+    CacheControl = "public,max-age=3600",
+    Metadata     = new Dictionary<string, string> { ["owner"] = "team-x" },
+});
+
+var meta = f.GetMetadata();
+// meta.ContentType   == "image/png"
+// meta.CacheControl  == "public,max-age=3600"
+// meta.Tags["owner"] == "team-x"
+```
+
+`ContentType`, `CacheControl`, and user `Metadata` are stored and returned. Driver-specific typed fields (S3 storage class / SSE) are not modelled — `Memory` ignores options it doesn't support, never throws. The returned [`FileMetadata`](API#filemetadata) is an immutable snapshot, same as every driver.
+
 ## Lifecycle notes
 
 - Everything lives in process memory; nothing persists. Two hubs are independent.
