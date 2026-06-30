@@ -161,7 +161,7 @@ public abstract class FileEntry : FileSystemEntry
 
 ### Write with options
 
-Every write entry point has an overload taking [`FileWriteOptions`](#filewriteoptions) — apply content type, cache-control, and per-object metadata at the moment the bytes are committed. Drivers without a native metadata surface ignore the options and write the bytes normally.
+Every write entry point takes an optional [`FileWriteOptions`](#filewriteoptions) parameter (the async rail keeps the `CancellationToken` last) — apply content type, cache-control, and per-object metadata at the moment the bytes are committed. Drivers without a native metadata surface ignore the options and write the bytes normally.
 
 | Sync | Async |
 |---|---|
@@ -383,7 +383,7 @@ else
 
 ## FileWriteOptions
 
-Options applied at write time by the `*Async(..., FileWriteOptions, ...)` overloads on [`FileEntry`](#fileentry). Drivers that don't support a field ignore it silently — they never throw. Check [`IFileHub.Features`](#ifilehub) to discover what a driver actually applies.
+Options applied at write time via the optional `FileWriteOptions` parameter on [`FileEntry`](#fileentry)'s write methods. Drivers that don't support a field ignore it silently — they never throw. Check [`IFileHub.Features`](#ifilehub) to discover what a driver actually applies.
 
 ```csharp
 public class FileWriteOptions

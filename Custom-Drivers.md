@@ -68,7 +68,7 @@ public class MyFile : FileEntry
     public override bool Exists() => /* ... */;
 
     public override Stream GetReadStream()  => /* ... */;
-    public override Stream GetWriteStream() { ThrowIfReadOnly(); /* ... */ }
+    public override Stream GetWriteStream(FileWriteOptions options = null) { ThrowIfReadOnly(); /* ... */ }
 
     // + Delete, Rename, MoveTo
 }
@@ -133,7 +133,7 @@ Drivers whose state is already authoritative in process (Memory) or tracked by t
 
 ## Per-object metadata
 
-If your backend has a native per-object metadata surface (content type, cache-control, user tags), wire it up by overriding the write-with-options and read overloads on `FileEntry`, and report `FileHubFeatures.Metadata = true` from the hub. Consumers branch on `hub.Features.Metadata` rather than casting.
+If your backend has a native per-object metadata surface (content type, cache-control, user tags), wire it up by overriding the write stream (it receives the `FileWriteOptions`) and `GetMetadataAsync` on `FileEntry`, and report `FileHubFeatures.Metadata = true` from the hub. Consumers branch on `hub.Features.Metadata` rather than casting.
 
 1. **Report the capability** on the hub:
 
@@ -141,10 +141,10 @@ If your backend has a native per-object metadata surface (content type, cache-co
 public FileHubFeatures Features { get; } = new FileHubFeatures(metadata: true);
 ```
 
-2. **Apply options on write** — override the `FileWriteOptions` overload of `GetWriteStreamAsync` (the other write overloads — `SetBytesAsync`, `SetTextAsync`, `CopyFromStreamAsync` — funnel through it). Keep the options on the stream, not on the file, so an abandoned write can't leak forward:
+2. **Apply options on write** — override `GetWriteStreamAsync` (or the sync `GetWriteStream` for non-async backends); the other write methods — `SetBytesAsync`, `SetTextAsync`, `CopyFromStreamAsync` — funnel through it. Keep the options on the stream, not on the file, so an abandoned write can't leak forward:
 
 ```csharp
-public override Task<Stream> GetWriteStreamAsync(FileWriteOptions options, CancellationToken ct = default)
+public override Task<Stream> GetWriteStreamAsync(FileWriteOptions options = null, CancellationToken ct = default)
 {
     ThrowIfReadOnly();
     ct.ThrowIfCancellationRequested();
@@ -244,7 +244,7 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] SDK types/exceptions kept internal; wrapped into `FileHubException` when I/O-shaped
 - [ ] Optional: real async rail for network-bound backends
 - [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
-- [ ] Optional: per-object metadata — report `FileHubFeatures(metadata: true)`, override the `FileWriteOptions` write overload + `GetMetadataAsync`
+- [ ] Optional: per-object metadata — report `FileHubFeatures(metadata: true)`, apply `FileWriteOptions` on the write path + override `GetMetadataAsync`
 - [ ] Optional: `ILazyLoad` on file classes that can be returned in an unloaded state
 - [ ] Optional: override `OpenOrCreateChildDirectory` (and return file stubs from `CreateFile`/`TryOpenFile`) for zero-call open-or-create
 - [ ] Optional: `IUrlAccessible` on the file class

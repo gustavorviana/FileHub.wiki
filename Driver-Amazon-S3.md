@@ -430,10 +430,10 @@ await signable.CompleteSignedMultipartUploadAsync(session.UploadId, clientReport
 
 `MultipartUploadSpec` validates your intent against backend limits when `BeginSignedMultipartUpload` runs — S3 requires parts ≥ 5 MiB (except the last) and at most 10,000 parts per upload.
 
-Metadata behavior on signed multipart:
+Metadata behavior on multipart:
 
-- Multipart uploads (both `IMultipartUploadable.GetMultipartWriteStream` and the signed `IMultipartUploadSignable` flow) do **not** accept [`FileWriteOptions`](API#filewriteoptions) today — the object is created on `CreateMultipartUpload` with bucket defaults (no Content-Type, SC, SSE, or user-metadata). If you need metadata on the object, use the regular write path (`SetBytes(bytes, options)` / `GetWriteStream(options)`).
-- `BeginSignedMultipartUploadAsync` — calls `CreateMultipartUpload` with no metadata headers.
+- Both `IMultipartUploadable.GetMultipartWriteStream(options)` and the signed `IMultipartUploadSignable` flow accept [`FileWriteOptions`](API#filewriteoptions) — pass `S3WriteOptions` for storage class / SSE. The values are bound to the object at `CreateMultipartUpload`; the write stream re-applies them to the cached snapshot when the upload completes. Omit the options (or pass `null`) for bucket defaults.
+- `BeginSignedMultipartUploadAsync(spec, expiresIn, options)` — applies the options at `CreateMultipartUpload`; they take effect on the object when the client completes the upload.
 - `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags.
 - `AbortSignedMultipartUploadAsync` — calls `AbortMultipartUpload`.
 
@@ -441,7 +441,7 @@ Metadata behavior on signed multipart:
 
 `hub.Features.Metadata` is `true` for this driver. Metadata flows in one direction per phase:
 
-- **Write** — pass [`S3WriteOptions`](API#filewriteoptions) (a subclass of `FileWriteOptions`) to any write overload. The values are applied as `PutObject` headers when the write commits.
+- **Write** — pass [`S3WriteOptions`](API#filewriteoptions) (a subclass of `FileWriteOptions`) to any write method. The values are applied as `PutObject` headers when the write commits.
 - **Read** — call [`GetMetadataAsync`](API#metadata) / `GetMetadata()`. It returns an `AmazonS3FileMetadata` (a subclass of `FileMetadata`); downcast to read `StorageClass` / `ServerSideEncryption`.
 
 The read snapshot is **immutable** — there are no setters and no `IsModified` flag. To change an object's metadata you write it again with `S3WriteOptions` (which re-uploads the bytes); there is no metadata-only update path.
