@@ -235,7 +235,7 @@ if (file is IUrlAccessible url)
 
 ## Metadata
 
-`hub.Features.Metadata` is `true` for this driver.
+This driver applies `FileWriteOptions` (content type, cache-control, user tags) on writes.
 
 - **Write** — pass [`FileWriteOptions`](API#filewriteoptions) to any write method. OCI applies `ContentType`, `CacheControl`, and the `Metadata` user tags (as `opc-meta-*`) on the `PutObject` commit. `OciWriteOptions` (the OCI subclass) adds no extra fields yet — it's reserved for OCI-only knobs (e.g. storage tier). Drivers ignore fields they don't support; OCI honours all three base fields.
 - **Read** — call [`GetMetadataAsync`](API#metadata) / `GetMetadata()`. It returns a base `FileMetadata` (`ContentType`, `CacheControl`, `Tags`). There are no OCI-specific typed read fields today, so no downcast is needed.

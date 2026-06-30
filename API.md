@@ -9,7 +9,6 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [IUrlAccessible](#iurlaccessible)
 - [IRefreshable](#irefreshable)
 - [ILazyLoad](#ilazyload)
-- [FileHubFeatures](#filehubfeatures)
 - [FileWriteOptions](#filewriteoptions)
 - [FileMetadata](#filemetadata)
 - [DirectoryPathMode](#directorypathmode)
@@ -23,12 +22,11 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 ```csharp
 public interface IFileHub
 {
-    FileDirectory   Root     { get; }
-    FileHubFeatures Features { get; }
+    FileDirectory Root { get; }
 }
 ```
 
-Entry point. `Root` is the sandbox; everything else is reached from it. `Features` advertises the optional per-file capabilities the driver supports (metadata, append) — branch on it instead of casting to a capability interface. See [FileHubFeatures](#filehubfeatures).
+Entry point. `Root` is the sandbox; everything else is reached from it. Per-driver capabilities (metadata, signed URLs, lazy stubs, …) are documented on each driver page.
 
 | Marker | Assembly |
 |---|---|
@@ -348,42 +346,17 @@ if (file is ILazyLoad lazy && !lazy.IsLoaded)
 
 Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".
 
-## FileHubFeatures
-
-Advertises which optional per-file capabilities a driver supports. Returned by [`IFileHub.Features`](#ifilehub). Branch on these flags instead of casting to a capability interface.
-
-```csharp
-public sealed class FileHubFeatures
-{
-    public bool Metadata { get; }   // applies FileWriteOptions on writes + returns GetMetadataAsync fields
-    public bool Append   { get; }   // reserved — append is not surfaced through the public API yet
-
-    public FileHubFeatures(bool metadata = false, bool append = false);
-
-    public static FileHubFeatures None { get; }   // every capability false
-}
-```
-
-| Driver | `Metadata` | `Append` |
-|---|---|---|
-| `AmazonS3FileHub` | `true` | `false` |
-| `OracleObjectStorageFileHub` | `true` | `false` |
-| `MemoryFileHub` | `true` | `false` |
-| `LocalFileHub` | `false` (`None`) | `false` |
-| `FtpFileHub` | `false` (`None`) | `false` |
-
-### Tiny example
-
-```csharp
-if (hub.Features.Metadata)
-    await file.SetBytesAsync(bytes, new FileWriteOptions { ContentType = "image/png" }, ct);
-else
-    await file.SetBytesAsync(bytes, ct);
-```
-
 ## FileWriteOptions
 
-Options applied at write time via the optional `FileWriteOptions` parameter on [`FileEntry`](#fileentry)'s write methods. Drivers that don't support a field ignore it silently — they never throw. Check [`IFileHub.Features`](#ifilehub) to discover what a driver actually applies.
+Options applied at write time via the optional `FileWriteOptions` parameter on [`FileEntry`](#fileentry)'s write methods. Drivers that don't support a field ignore it silently — they never throw. Per-driver behaviour is documented on each driver page.
+
+| Driver | Applies metadata? |
+|---|---|
+| `AmazonS3FileHub` | yes (`ContentType`, `CacheControl`, `Metadata`, plus `StorageClass` / `ServerSideEncryption` via `S3WriteOptions`) |
+| `OracleObjectStorageFileHub` | yes (`ContentType`, `CacheControl`, `Metadata`) |
+| `MemoryFileHub` | yes — in-process storage |
+| `LocalFileHub` | no — disk has no per-object metadata API |
+| `FtpFileHub` | no — protocol has no per-object metadata |
 
 ```csharp
 public class FileWriteOptions

@@ -439,7 +439,7 @@ Metadata behavior on multipart:
 
 ## Metadata
 
-`hub.Features.Metadata` is `true` for this driver. Metadata flows in one direction per phase:
+This driver fully applies `FileWriteOptions` on writes. Metadata flows in one direction per phase:
 
 - **Write** — pass [`S3WriteOptions`](API#filewriteoptions) (a subclass of `FileWriteOptions`) to any write method. The values are applied as `PutObject` headers when the write commits.
 - **Read** — call [`GetMetadataAsync`](API#metadata) / `GetMetadata()`. It returns an `AmazonS3FileMetadata` (a subclass of `FileMetadata`); downcast to read `StorageClass` / `ServerSideEncryption`.

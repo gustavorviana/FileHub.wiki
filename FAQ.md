@@ -96,7 +96,7 @@ Object storage has no native "delete prefix" primitive — the driver lists ever
 
 ### How do I change an object's metadata or storage class?
 
-There is no metadata-only update API. Write the object again with [`FileWriteOptions`](API#filewriteoptions) (or the S3 subclass `S3WriteOptions`) — this re-uploads the bytes with the new metadata applied. Check `hub.Features.Metadata` first; `Local` and `FTP` ignore the options.
+There is no metadata-only update API. Write the object again with [`FileWriteOptions`](API#filewriteoptions) (or the S3 subclass `S3WriteOptions`) — this re-uploads the bytes with the new metadata applied. Note that `LocalFileHub` and `FtpFileHub` silently ignore metadata fields (their backends have no per-object metadata API).
 
 ```csharp
 var file = hub.Root.OpenFile("doc.pdf");

@@ -19,10 +19,6 @@ public class MyFileHub : IMyFileHub
 {
     public FileDirectory Root { get; }
 
-    // Advertise optional per-file capabilities. Return FileHubFeatures.None
-    // until you wire up metadata / append (see "Per-object metadata" below).
-    public FileHubFeatures Features => FileHubFeatures.None;
-
     public MyFileHub() => Root = new MyDirectory("root", parent: null);
 }
 
@@ -133,15 +129,9 @@ Drivers whose state is already authoritative in process (Memory) or tracked by t
 
 ## Per-object metadata
 
-If your backend has a native per-object metadata surface (content type, cache-control, user tags), wire it up by overriding the write stream (it receives the `FileWriteOptions`) and `GetMetadataAsync` on `FileEntry`, and report `FileHubFeatures.Metadata = true` from the hub. Consumers branch on `hub.Features.Metadata` rather than casting.
+If your backend has a native per-object metadata surface (content type, cache-control, user tags), wire it up by overriding the write stream (it receives the `FileWriteOptions`) and `GetMetadataAsync` on `FileEntry`. Drivers without such a surface silently ignore the options — never throw. Document the supported fields in your driver's README so callers know what round-trips.
 
-1. **Report the capability** on the hub:
-
-```csharp
-public FileHubFeatures Features { get; } = new FileHubFeatures(metadata: true);
-```
-
-2. **Apply options on write** — override `GetWriteStreamAsync` (or the sync `GetWriteStream` for non-async backends); the other write methods — `SetBytesAsync`, `SetTextAsync`, `CopyFromStreamAsync` — funnel through it. Keep the options on the stream, not on the file, so an abandoned write can't leak forward:
+1. **Apply options on write** — override `GetWriteStreamAsync` (or the sync `GetWriteStream` for non-async backends); the other write methods — `SetBytesAsync`, `SetTextAsync`, `CopyFromStreamAsync` — funnel through it. Keep the options on the stream, not on the file, so an abandoned write can't leak forward:
 
 ```csharp
 public override Task<Stream> GetWriteStreamAsync(FileWriteOptions options = null, CancellationToken ct = default)
@@ -152,7 +142,7 @@ public override Task<Stream> GetWriteStreamAsync(FileWriteOptions options = null
 }
 ```
 
-3. **Return an immutable snapshot on read** — override `GetMetadataAsync` to return a [`FileMetadata`](API#filemetadata). Replace the cached snapshot wholesale on each refresh/write rather than mutating in place:
+2. **Return an immutable snapshot on read** — override `GetMetadataAsync` to return a [`FileMetadata`](API#filemetadata). Replace the cached snapshot wholesale on each refresh/write rather than mutating in place:
 
 ```csharp
 public override async Task<FileMetadata> GetMetadataAsync(CancellationToken ct = default)
@@ -162,7 +152,7 @@ public override async Task<FileMetadata> GetMetadataAsync(CancellationToken ct =
 }
 ```
 
-4. **(Optional) Expose backend-specific fields** with subclasses — derive from `FileWriteOptions` for write knobs and from `FileMetadata` for read-only typed fields, mirroring `S3WriteOptions` / `AmazonS3FileMetadata`. Downcast the incoming `FileWriteOptions` in your write path. Drivers that don't support a field must ignore it silently — never throw.
+3. **(Optional) Expose backend-specific fields** with subclasses — derive from `FileWriteOptions` for write knobs and from `FileMetadata` for read-only typed fields, mirroring `S3WriteOptions` / `AmazonS3FileMetadata`. Downcast the incoming `FileWriteOptions` in your write path. Drivers that don't support a field must ignore it silently — never throw.
 
 ## Lazy open-or-create
 
@@ -235,7 +225,7 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 
 ## Checklist
 
-- [ ] `MyFileHub : IMyFileHub : IFileHub` with a `Root` and a `Features` (return `FileHubFeatures.None` if no optional capabilities)
+- [ ] `MyFileHub : IMyFileHub : IFileHub` with a `Root`
 - [ ] `MyDirectory : FileDirectory` — every abstract overridden
 - [ ] `MyFile : FileEntry` — every abstract overridden
 - [ ] `ThrowIfReadOnly()` on every mutation
@@ -244,7 +234,7 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] SDK types/exceptions kept internal; wrapped into `FileHubException` when I/O-shaped
 - [ ] Optional: real async rail for network-bound backends
 - [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
-- [ ] Optional: per-object metadata — report `FileHubFeatures(metadata: true)`, apply `FileWriteOptions` on the write path + override `GetMetadataAsync`
+- [ ] Optional: per-object metadata — apply `FileWriteOptions` on the write path + override `GetMetadataAsync`
 - [ ] Optional: `ILazyLoad` on file classes that can be returned in an unloaded state
 - [ ] Optional: override `OpenOrCreateChildDirectory` (and return file stubs from `CreateFile`/`TryOpenFile`) for zero-call open-or-create
 - [ ] Optional: `IUrlAccessible` on the file class
