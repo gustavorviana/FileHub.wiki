@@ -166,10 +166,6 @@ RunPlugin(ro);   // any CreateFile / Delete / Rename throws FileHubException
 
 The API is consolidating. Pre-v1 releases follow SemVer minor for breaking changes — pin to a minor (`[0.x, 0.x+1)`) until v1.0 ships. Drivers and the core ride the same version. File issues for anything surprising.
 
-### Where is the changelog?
-
-[CHANGELOG.md](https://github.com/gustavorviana/FileHub/blob/main/CHANGELOG.md) at the repo root tracks notable changes per release. Release notes on each NuGet package mirror the highlights.
-
 ## Reporting and contributing
 
 ### I found a bug / I have a feature request
