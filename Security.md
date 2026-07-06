@@ -33,7 +33,7 @@ hub.Root.OpenFile("..\\..\\etc\\passwd");     // FileHubException
 |---|---|---|
 | Local | Yes | `ResolveSafePath` + symlink filter (net8.0 also resolves link targets). |
 | Memory | N/A | No ambient filesystem; traversal is impossible by construction. |
-| OCI | Yes | `rootPath` is a prefix; every object name is checked against it via `OciPathUtil`. |
+| OCI | Yes | `rootPath` is a prefix; every object name is checked against it via `PathUtil`. |
 
 ### Tenant pattern
 

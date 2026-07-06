@@ -74,7 +74,7 @@ public class MyFile : FileEntry
 
 1. **`ThrowIfReadOnly()` is the first line of every write.** That's how `AsReadOnly()` works — see [Security](Security#read-only).
 2. **`ValidateName(name)` on every caller-supplied leaf name.** Blocks `null`, empty, `.`, `..`, invalid path chars.
-3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (the OCI driver's internal `OciPathUtil` is the reference implementation).
+3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see `PathUtil.EnsureWithinRootPrefix` in the core package).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
 6. **Implement `FileExists` and `DirectoryExists` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
