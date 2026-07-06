@@ -226,7 +226,7 @@ public abstract class FileSystemEntry : IDisposable
     public virtual  Task<bool> ExistsAsync(CancellationToken ct = default);
 
     protected void        ThrowIfReadOnly();      // used by driver writes
-    protected static void ValidateName(string);   // blocks empty, '.', '..', invalid chars
+    protected static void ValidateName(string);   // portable rule (PathUtil): blocks empty, '.', '..', separators, control chars
 }
 ```
 
@@ -327,7 +327,7 @@ Where unloaded handles come from on S3/OCI:
 - `OpenFile(name, createIfNotExists: true)` — returns a pending stub with `Length = -1`, default timestamps and an empty metadata snapshot. No HEAD/PUT is fired until you write or call `Exists()`.
 - `GetFiles(...)` — `LIST` doesn't return per-object metadata, so each entry starts unloaded.
 
-`IsLoaded` flips to `true` after any of: `Refresh()` / `RefreshAsync()`, an `Exists()` HEAD that hits, `TryOpenFile` resolving the entry, or a successful write commit.
+`IsLoaded` flips to `true` after any of: `Refresh()` / `RefreshAsync()`, an `Exists()` HEAD that hits, `TryOpenFile` resolving the entry, or a successful write commit. Exception: completing a *signed* multipart upload (`CompleteSignedMultipartUpload`) flips it back to `false` — the bytes went client-to-store, so the local `Length`/metadata snapshot is unknown until the next refresh.
 
 ### Tiny example
 
@@ -341,7 +341,7 @@ if (file is ILazyLoad lazy && !lazy.IsLoaded)
         Console.WriteLine(file.Length);
     else
         file.SetBytes(payload); // 1 PUT; commit also flips IsLoaded.
-}
+}W
 ```
 
 Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".

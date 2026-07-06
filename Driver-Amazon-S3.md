@@ -434,7 +434,7 @@ Metadata behavior on multipart:
 
 - Both `IMultipartUploadable.GetMultipartWriteStream(options)` and the signed `IMultipartUploadSignable` flow accept [`FileWriteOptions`](API#filewriteoptions) — pass `S3WriteOptions` for storage class / SSE. The values are bound to the object at `CreateMultipartUpload`; the write stream re-applies them to the cached snapshot when the upload completes. Omit the options (or pass `null`) for bucket defaults.
 - `BeginSignedMultipartUploadAsync(spec, expiresIn, options)` — applies the options at `CreateMultipartUpload`; they take effect on the object when the client completes the upload.
-- `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags.
+- `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags. The bytes never passed through the backend, so the file's cached `Length`/metadata snapshot is invalidated (`IsLoaded` returns `false`); the next metadata access — or an explicit `Refresh()` — fires one HEAD to re-sync.
 - `AbortSignedMultipartUploadAsync` — calls `AbortMultipartUpload`.
 
 ## Metadata

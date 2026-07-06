@@ -18,7 +18,7 @@ hub.Root.OpenFile("..\\..\\etc\\passwd");     // FileHubException
 
 ### How it's enforced
 
-1. `ValidateName(name)` rejects `null`, empty, `.`, `..`, and any character in `Path.GetInvalidFileNameChars()` (`/`, `\`, `\0`, etc.).
+1. `ValidateName(name)` applies a portable rule set (`PathUtil.ValidateName`, same on every OS): rejects `null`, empty, `.`, `..`, path separators (`/`, `\`) and control characters. The Local driver additionally rejects the characters the host OS forbids (`PathUtil.ValidateLocalName`, via `Path.GetInvalidFileNameChars()`).
 2. `ResolveSafePath(relative)` calls `Path.GetFullPath` on `Path + "/" + relative`, then `EnsureWithinRoot`.
 3. On `net8.0`, `EnsureNoSymlinkEscape` resolves any symlink target and blocks it if the target is outside the root.
 4. `LocalDirectory` enumeration skips any entry with `FileAttributes.ReparsePoint` (symlinks, junctions, mount points) on both TFMs.

@@ -73,7 +73,7 @@ public class MyFile : FileEntry
 ## Rules
 
 1. **`ThrowIfReadOnly()` is the first line of every write.** That's how `AsReadOnly()` works — see [Security](Security#read-only).
-2. **`ValidateName(name)` on every caller-supplied leaf name.** Blocks `null`, empty, `.`, `..`, invalid path chars.
+2. **`ValidateName(name)` on every caller-supplied leaf name.** Portable rule (`PathUtil.ValidateName`, identical on every OS): blocks `null`, empty, `.`, `..`, path separators and control characters. Drivers backed by a real file system layer `PathUtil.ValidateLocalName` on top for the OS-specific characters.
 3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see `PathUtil.EnsureWithinRootPrefix` in the core package).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
