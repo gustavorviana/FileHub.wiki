@@ -103,7 +103,7 @@ Write through this driver updates the cached length as bytes stream, so the comm
 
 `file.MoveTo(dir, name)` / `dir.MoveTo(parent, name)` uses the FTP `RNFR/RNTO` command when source and destination share the same connection — fast, atomic on most servers. Across two hubs (different connections / servers) the driver falls back to stream copy + delete. Cross-driver moves (e.g. FTP → Local) always use stream copy.
 
-FTP has no server-side copy, so `CopyTo` always falls back to streaming bytes through.
+FTP has no server-side copy. `CopyTo` between different connections streams bytes through directly. On the **same connection** — which supports only one data transfer at a time — the copy spills through a temporary file on local disk and runs sequentially (download fully, close the channel, then upload); both legs stream in chunks, so memory usage is constant regardless of file size.
 
 ## Streams
 

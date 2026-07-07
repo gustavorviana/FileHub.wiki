@@ -361,14 +361,13 @@ catch (PartialMoveException ex)
 
 Each read pulls a 10 MiB window via `GetObject` with a `Range` header; the stream transparently advances to the next window as you read. Seeking within the stream jumps to the right offset without downloading the full object. No local caching — each `Read` may hit S3 again.
 
-### Write stream (`GetWriteStream` / `GetWriteStreamAsync`) — single PUT
+### Write stream (`GetWriteStream` / `GetWriteStreamAsync`) — single PUT, spills to multipart
 
-Writes go into an in-memory `MemoryStream`. On `Flush`/`Dispose` the buffer is issued as a single `PutObject`. Implications:
+Writes are buffered in memory up to the S3 minimum part size (5 MiB). Payloads that stay under the threshold commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** — memory usage stays constant regardless of total size, so any payload is safe through any write path (`SetBytes`, `CopyFromStream`, cross-driver `CopyTo`). Implications:
 
-- **Whole file is held in memory** until dispose. A 2 GB write holds 2 GB of managed memory.
-- **5 GB hard limit** — S3 rejects single `PutObject` above 5 GB. Use multipart (below) for larger payloads.
-- `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream remains open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
-- Metadata: open the stream with `GetWriteStream(options)` to apply [`S3WriteOptions`](#metadata) as `PutObject` headers on commit. The options live with the stream — an abandoned write stream never affects a later write. Without options, no metadata headers are sent and bucket defaults apply.
+- **Small payloads (≤ 5 MiB)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
+- **Large payloads (> 5 MiB)**: multipart under the hood — up to 5 TiB, constant ~5 MiB buffer. After the spill, `Flush` is a no-op (S3 cannot append; the object materializes at `CompleteMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed.
+- Metadata: open the stream with `GetWriteStream(options)` to apply [`S3WriteOptions`](#metadata) on commit — both paths honour them (`PutObject` headers, or bound at `CreateMultipartUpload`). The options live with the stream — an abandoned write stream never affects a later write. Without options, no metadata headers are sent and bucket defaults apply.
 
 ### Write stream via multipart (`IMultipartUploadable.GetMultipartWriteStream`) — chunked
 
