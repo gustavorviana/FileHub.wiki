@@ -30,6 +30,20 @@ var hub = new LocalFileHub(root);
 
 See [`DirectoryPathMode`](API#directorypathmode) for the `Direct` vs `OpenIntermediates` trade-off. On Local, `Direct` lets `Directory.CreateDirectory` create every intermediate in a single syscall.
 
+## Copy / move progress
+
+`CopyTo` and `MoveTo` (and their async siblings) accept an optional `IProgress<TransferStatus>`. Transfers stream through a chunked read/write loop and report byte-level progress as they go.
+
+```csharp
+var progress = new Progress<TransferStatus>(s =>
+    Console.WriteLine($"{s.BytesTransferred}/{s.TotalBytes}"));
+hub.Root.OpenFile("big.bin").CopyTo(dstDir, "big.bin", progress);
+```
+
+## Overwrite
+
+`CopyTo` / `MoveTo` default to `overwrite: true`. Pass `overwrite: false` to throw `FileAlreadyExistsException` instead of replacing an existing destination — the source stays intact, nothing is written. `Rename` never overwrites: renaming onto a name already taken (file **or** directory) throws `FileAlreadyExistsException`, and any raw `System.IO.IOException` from `File.Move` / `Directory.Move` is wrapped so no BCL exception leaks to callers.
+
 ## Interface
 
 ```csharp

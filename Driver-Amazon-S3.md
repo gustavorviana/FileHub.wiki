@@ -51,6 +51,25 @@ var hub = AmazonS3FileHub.Create(
 var hub = AmazonS3FileHub.Create(S3HubOptions.FromClient("reports", existingAmazonS3Client));
 ```
 
+### SDK configuration (`SdkConfig`)
+
+When the hub creates its own client (`FromProfile` / `FromCredentials` strategies), `S3HubOptions.SdkConfig` passes an `AmazonS3Config` through to it — retry mode, timeouts, proxy, anything the SDK exposes. The hub pins nothing: when `SdkConfig` is null, plain AWS SDK defaults apply. The resolved `Region` always takes precedence over a `RegionEndpoint` set on the config; leave `Region` null to use the config's. `SdkConfig` is mutually exclusive with `Client` — an external client already carries its own configuration.
+
+```csharp
+var hub = await AmazonS3FileHub.CreateAsync(new S3HubOptions
+{
+    BucketName = "reports",
+    Credentials = new BasicAWSCredentials(key, secret),
+    Region = "us-east-1",
+    SdkConfig = new AmazonS3Config
+    {
+        RetryMode = RequestRetryMode.Standard,
+        MaxErrorRetry = 4,
+        Timeout = TimeSpan.FromSeconds(30),
+    },
+});
+```
+
 > The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(S3HubOptions.FromX(...))`.
 
 ## Interface
@@ -247,8 +266,8 @@ S3 has **no atomic rename primitive**. Every name-changing operation in this dri
 | `CreateFile(name)` | 1 × `PutObject` (empty body, no metadata headers) | Destination created with bucket defaults (no SC, no SSE, no Content-Type, no user-metadata). |
 | `SetBytes(bytes)` / `SetText(...)` / `GetWriteStream()` (no options) | 1 × `PutObject` (on stream dispose / method return) | No metadata headers — bucket defaults apply. |
 | `SetBytes(bytes, options)` / `SetText(..., options)` / `GetWriteStream(options)` | 1 × `PutObject` (on stream dispose / method return) | Values from [`S3WriteOptions`](#metadata) applied as `PutObject` headers (`Content-Type`, `Cache-Control`, `x-amz-storage-class`, `x-amz-server-side-encryption`, `x-amz-meta-*`). Unset fields fall back to bucket defaults. |
-| `Rename("new.txt")` | 1 × `CopyObject` (same bucket, default `COPY`) + 1 × `DeleteObject` (old key) | Destination **inherits source metadata** (Content-Type, Cache-Control, SC, SSE, user-metadata) via `CopyObject` default `COPY`. |
-| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `CopyObject` (default `COPY`) issued by the **destination client** | Destination **inherits source metadata**. The destination file returned carries the source's known `Length` but an empty metadata snapshot — call `Refresh()` / `GetMetadata()` on it if you need its state. |
+| `Rename("new.txt")` | 1 × `HEAD` (existence guard) + 1 × `CopyObject` (same bucket, default `COPY`) + 1 × `DeleteObject` (old key) | Never overwrites — throws `FileAlreadyExistsException` if the new key exists (`CopyObject` would otherwise clobber it). Destination **inherits source metadata** (Content-Type, Cache-Control, SC, SSE, user-metadata) via `CopyObject` default `COPY`. |
+| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `CopyObject` (default `COPY`) issued by the **destination client** (+ 1 × `HEAD` when `overwrite: false`) | Destination **inherits source metadata**. With `overwrite: false` a HEAD guards the destination first (throws `FileAlreadyExistsException` if present) — best-effort, not atomic. The destination file returned carries the source's known `Length` but an empty metadata snapshot — call `Refresh()` / `GetMetadata()` on it if you need its state. |
 | `CopyTo(dir, name)` — **different credentials** | Base fallback: 1 × `GetObject` + 1 × `PutObject` on destination (stream copy through client) | Destination created via `CreateFile` + `PutObject` with no metadata headers → bucket defaults. Source metadata is **not** forwarded. |
 | `MoveTo(dir, name)` — same credentials | Same as `CopyTo` + 1 × `DeleteObject` on source | Same as CopyTo. |
 | `MoveTo(dir, name)` — different credentials | Base fallback: stream copy + `DeleteObject` | Same as cross-credential CopyTo + delete. |
@@ -274,6 +293,8 @@ var file = hub.Root.OpenFile("doc.pdf");
 var bytes = file.ReadAllBytes();
 file.SetBytes(bytes, new S3WriteOptions { StorageClass = "GLACIER" });
 ```
+
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true` — S3 `PutObject`/`CopyObject` replace an existing key with no ceremony. Pass `overwrite: false` to guard the destination with a HEAD first; if the key exists the call throws `FileAlreadyExistsException` and the source is untouched. The guard is best-effort — a concurrent writer between the HEAD and the copy can still be clobbered. `Rename` always guards (never overwrites).
 
 **Atomicity.** None of the copy+delete paths are atomic. Between the copy and the delete the object exists at both keys; a crash in that window leaves the source behind. Readers should treat the new key as the source of truth once the call returns.
 
@@ -303,7 +324,7 @@ Practical implications:
 
 - **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjectsV2` pages — easily dollars of API spend per call.
 - **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
-- **Throttling.** S3 may return `SlowDown` / 503 when delete velocity is too high; the driver does not retry — the operation surfaces the failure (see partial-failure section below).
+- **Throttling.** S3 may return `SlowDown` / 503 when delete velocity is too high. Retry behavior is whatever the SDK client is configured with — AWS SDK defaults, or your `S3HubOptions.SdkConfig` / external client settings; once retries are exhausted the operation surfaces the failure (see partial-failure section below).
 
 If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
 

@@ -105,6 +105,8 @@ Write through this driver updates the cached length as bytes stream, so the comm
 
 FTP has no server-side copy. `CopyTo` between different connections streams bytes through directly. On the **same connection** — which supports only one data transfer at a time — the copy spills through a temporary file on local disk and runs sequentially (download fully, close the channel, then upload); both legs stream in chunks, so memory usage is constant regardless of file size.
 
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true`. Pass `overwrite: false` to fail instead of replacing the destination: the driver checks first and throws `FileAlreadyExistsException` (many servers reject `RNTO` onto an existing path anyway, but the explicit check makes the failure a clear library exception). Best-effort — not atomic against a concurrent writer. `Rename` never overwrites — it always throws `FileAlreadyExistsException` on a taken name.
+
 ## Streams
 
 - `GetReadStream*` streams the `RETR` data channel directly — no full buffering.

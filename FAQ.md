@@ -70,6 +70,7 @@ Do **not** mock `IAmazonS3` / `ObjectStorageClient` directly — those are SDK t
 | Driver wraps an I/O-shaped backend failure | `FileHubException` (inner = SDK exception) |
 | Stream re-open on S3 / OCI while another is live | `InvalidOperationException` |
 | Copy succeeded, source delete failed during `MoveTo` | `PartialMoveException` |
+| Copy/move with `overwrite: false` onto an existing entry, or `Rename` onto a taken name | `FileAlreadyExistsException` |
 
 `FileHubException : IOException`, so generic `IOException` handlers catch every FileHub error.
 

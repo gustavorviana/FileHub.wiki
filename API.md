@@ -74,11 +74,12 @@ public abstract class FileDirectory : FileSystemEntry
 |---|---|---|
 | `FileExists(name)` | `FileExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
 | `DirectoryExists(name)` | `DirectoryExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
+| `Exists(name)` | `ExistsAsync(name, ct)` | File **or** directory at `name`. S3/OCI answer with one LIST; the base does file-then-dir. |
 | `Delete()` / `Delete(name)` / `DeleteIfExists(name)` | `DeleteAsync` siblings | The `name` form accepts nested paths and a trailing separator. |
-| `Rename(newName)` | `RenameAsync(newName, ct)` | Leaf name only. |
-| `MoveTo(dir, name)` / `CopyTo(dir, name)` | `MoveToAsync` / `CopyToAsync` | Leaf name only. |
+| `Rename(newName)` | `RenameAsync(newName, ct)` | Leaf name only. Never overwrites — throws `FileAlreadyExistsException` if the name is taken. |
+| `MoveTo(dir, name, progress, overwrite)` / `CopyTo(dir, name, progress, overwrite)` | `MoveToAsync` / `CopyToAsync` | Leaf name only. `overwrite` defaults to `true`; `false` throws `FileAlreadyExistsException` on conflict. |
 
-`FileExists` and `DirectoryExists` are intentionally separate. In object-storage drivers (S3/OCI) a key `foo` and a prefix `foo/` can coexist, so a single combined check would be ambiguous; in every backend the split also collapses to a single round-trip per call. Callers that want either should call both.
+`FileExists` and `DirectoryExists` are intentionally separate. In object-storage drivers (S3/OCI) a key `foo` and a prefix `foo/` can coexist, so a single combined check would be ambiguous; in every backend the split also collapses to a single round-trip per call. Callers that want either should call both — or use `Exists(name)`, which answers "is *anything* here?" (the object-storage drivers override it to a single LIST instead of two probes).
 
 ### Nested paths and trailing separators
 
@@ -198,9 +199,11 @@ Console.WriteLine(meta.Tags["owner"]);        // "team-x"
 | Sync | Async |
 |---|---|
 | `Delete()` | `DeleteAsync(ct)` |
-| `Rename(newName)` | `RenameAsync(newName, ct)` |
-| `MoveTo(dir, name)` | `MoveToAsync(dir, name, ct)` |
-| `CopyTo(newName)` / `CopyTo(dir, name)` | `CopyToAsync(...)` — cross-driver safe (falls back to stream copy) |
+| `Rename(newName)` | `RenameAsync(newName, ct)` — never overwrites; throws `FileAlreadyExistsException` |
+| `MoveTo(dir, name, progress, overwrite)` | `MoveToAsync(dir, name, progress, overwrite, ct)` |
+| `CopyTo(newName, progress, overwrite)` / `CopyTo(dir, name, progress, overwrite)` | `CopyToAsync(...)` — cross-driver safe (falls back to stream copy) |
+
+`overwrite` defaults to `true` (clobber the destination). Pass `overwrite: false` to fail instead of replacing an existing entry — the copy/move throws `FileAlreadyExistsException` and the source is left untouched, no bytes written. On same-backend fast paths (object-store `CopyObject`, FTP `RNFR/RNTO`) the guard is a best-effort `Exists` probe, not atomic against a concurrent writer.
 
 ### Tiny example
 
@@ -491,6 +494,7 @@ Extends `IOException` so callers that already catch I/O errors match it automati
 | Driver wraps an I/O-shaped backend failure | `FileHubException` |
 | File missing and not creating | `FileNotFoundException` |
 | Directory missing | `DirectoryNotFoundException` |
+| Copy/move with `overwrite: false` onto an existing entry, or `Rename` onto a taken name | `FileAlreadyExistsException` |
 | `null` / empty / invalid name (`..`, `.`, path chars) | `ArgumentException` |
 | Stream re-open on OCI while another is live | `InvalidOperationException` |
 
@@ -523,7 +527,7 @@ public sealed class PartialMoveException : FileHubException
 
 - `PartialMoveException : FileHubException : IOException` — generic `IOException` handlers catch it.
 - `FileNotFoundException` on the delete step is **not** wrapped — the source is already gone, so the move is effectively complete.
-- `Rename` does **not** wrap — the underlying error propagates raw.
+- `Rename` does **not** wrap transient/backend errors — those propagate raw. A name collision is the exception: `Rename` always throws `FileAlreadyExistsException` rather than overwriting.
 - For directory moves on S3/OCI, `InnerException` is an `AggregateException` carrying every per-object delete failure.
 
 ```csharp
@@ -540,3 +544,33 @@ catch (PartialMoveException ex)
 ```
 
 Atomic rename paths (same-bucket OCI `RenameObject`, FTP `RNFR/RNTO`, Local `Move`) cannot leave partial state — they never throw this.
+
+## FileAlreadyExistsException
+
+Thrown when an operation refuses to overwrite an entry that already exists at the destination:
+
+- `CopyTo` / `MoveTo` (sync and async) called with `overwrite: false`.
+- `Rename` onto a name already taken — rename never overwrites, on any driver.
+
+The source is left untouched; no bytes are written.
+
+```csharp
+public sealed class FileAlreadyExistsException : FileHubException
+{
+    public string DestinationPath { get; }   // the entry that already exists
+}
+```
+
+- `FileAlreadyExistsException : FileHubException : IOException` — generic I/O handlers catch it.
+- On object-storage (S3, OCI) and FTP same-backend fast paths the check is a best-effort `Exists` probe before the overwrite-by-default server op — **not** atomic against a concurrent writer.
+
+```csharp
+try
+{
+    src.CopyTo(hub.Root, "report.pdf", progress: null, overwrite: false);
+}
+catch (FileAlreadyExistsException ex)
+{
+    logger.LogInformation("Kept existing {Path}", ex.DestinationPath);
+}
+```

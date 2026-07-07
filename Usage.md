@@ -92,7 +92,7 @@ await read.CopyToAsync(write, ct);
 
 ### Cross-driver copy
 
-`FileEntry.CopyToAsync(dir, name, ct)` detects same-credential OCI endpoints and uses server-side `CopyObject`. Anything else falls back to streaming bytes end-to-end. Works for every pair of drivers.
+`FileEntry.CopyToAsync(dir, name, progress, overwrite, ct)` detects same-credential OCI endpoints and uses server-side `CopyObject`. Anything else falls back to streaming bytes end-to-end. Works for every pair of drivers. `overwrite` defaults to `true`; pass `false` to throw `FileAlreadyExistsException` instead of replacing an existing destination.
 
 ### Encoding
 

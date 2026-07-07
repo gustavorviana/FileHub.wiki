@@ -57,6 +57,19 @@ var hub = OracleObjectStorageFileHub.Create(
         @namespace: tenancyNamespace));
 ```
 
+### Retry configuration (`RetryConfiguration`)
+
+The OCI SDK does not retry by default — every 429/5xx surfaces immediately. When the hub creates its own client (config-file / `FromProvider` strategies), `OciHubOptions.RetryConfiguration` passes a retry strategy through to it; the hub pins nothing when it is null. Pass `RetryConfiguration.DefaultRetryConfiguration` to enable the SDK's standard backoff. Mutually exclusive with `Client` — an external client already carries its own configuration.
+
+```csharp
+var hub = await OracleObjectStorageFileHub.CreateAsync(new OciHubOptions
+{
+    BucketName = "reports",
+    Profile = "prod",
+    RetryConfiguration = RetryConfiguration.DefaultRetryConfiguration,
+});
+```
+
 > The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(OciHubOptions.FromX(...))`.
 
 ## Interface
@@ -288,6 +301,8 @@ srcDir.OpenFile("report.pdf").MoveTo(dstDir, "report.pdf");
 hubA.Root.OpenFile("report.pdf").MoveTo(hubB.Root, "report.pdf");
 ```
 
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true` — `RenameObject` / `CopyObject` replace an existing destination object silently. Pass `overwrite: false` to guard with a HEAD first; if the object exists the call throws `FileAlreadyExistsException` and leaves the source untouched (best-effort, not atomic against a concurrent writer). `Rename` always guards — it never overwrites an existing name.
+
 ### Partial move failures
 
 On the copy+delete path, the copy can succeed and the delete can then fail (permissions revoked mid-operation, transient network error, etc.). When that happens the driver throws `FileHub.PartialMoveException` so the failure mode is explicit:
@@ -323,7 +338,7 @@ Practical implications:
 
 - **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjects` pages. The bill scales with the size of the directory, not with the work you intended.
 - **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
-- **Throttling.** OCI may return 429 / 503 when delete velocity is too high; the driver does not retry — the operation surfaces the failure (see partial-failure section below).
+- **Throttling.** OCI may return 429 / 503 when delete velocity is too high. The OCI SDK does not retry by default, so failures surface immediately unless you opt in via `OciHubOptions.RetryConfiguration` (or configure your external client); once retries are exhausted the operation surfaces the failure (see partial-failure section below).
 
 If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
 
