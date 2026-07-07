@@ -91,7 +91,7 @@ var target = hub.Root.CreateDirectory("2026/01/invoices");
 if (hub.Root.TryOpenDirectory("2026/01", out var jan)) { /* ... */ }
 ```
 
-See [`DirectoryPathMode`](API#directorypathmode) for the cost trade-off on cloud drivers.
+On cloud drivers the whole nested path resolves in a single API call — one `PUT` to create, one `LIST` to open.
 
 ## List, rename, move, copy, delete
 

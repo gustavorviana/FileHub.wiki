@@ -25,7 +25,7 @@ hub.Root.OpenFile("..\\..\\etc\\passwd");     // FileHubException
 
 ### Nested paths
 
-`CreateDirectory("a/b/c")` and `TryOpenDirectory("a/b/c", out _)` split on `/` and `\` via `NestedPath.TrySplit`. Absolute paths, `.`, and `..` segments throw `FileHubException`. The cost of the descent is controlled by [`DirectoryPathMode`](API#directorypathmode).
+`CreateDirectory("a/b/c")` and `TryOpenDirectory("a/b/c", out _)` split on `/` and `\` via `PathUtil.SplitAndValidateSegments`, which validates every segment before any backend call. Absolute paths, `.`, and `..` segments throw `FileHubException`.
 
 ### Per-driver
 

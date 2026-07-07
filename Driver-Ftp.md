@@ -20,11 +20,11 @@ Both a sync and async factory exist for each construction style. Sync delegates 
 
 | Sync | Async | Use |
 |---|---|---|
-| `Connect(host, port?, user?, password?, rootPath?, pathMode?)` | `ConnectAsync(...)` | Open a fresh connection with inline credentials. Default port 21, default user `anonymous`. Hub owns the client. |
-| `FromCredentials(host, port, NetworkCredential, rootPath?, pathMode?)` | `FromCredentialsAsync(...)` | Credentials from a secret store / DI. Hub owns the client. |
-| `FromClient(AsyncFtpClient, ownsClient?, rootPath?, pathMode?)` | `FromClientAsync(...)` | Reuse an externally-configured FluentFTP client. `ownsClient` defaults to `false` — caller keeps ownership, hub disposal is a no-op on the client. Pass `true` if the client was built just for this hub and you want the hub to dispose it. |
+| `Connect(host, port?, user?, password?, rootPath?)` | `ConnectAsync(...)` | Open a fresh connection with inline credentials. Default port 21, default user `anonymous`. Hub owns the client. |
+| `FromCredentials(host, port, NetworkCredential, rootPath?)` | `FromCredentialsAsync(...)` | Credentials from a secret store / DI. Hub owns the client. |
+| `FromClient(AsyncFtpClient, ownsClient?, rootPath?)` | `FromClientAsync(...)` | Reuse an externally-configured FluentFTP client. `ownsClient` defaults to `false` — caller keeps ownership, hub disposal is a no-op on the client. Pass `true` if the client was built just for this hub and you want the hub to dispose it. |
 
-All factories default `pathMode` to `DirectoryPathMode.OpenIntermediates` — FTP `LIST`/`MKD` are cheap, so the safer per-segment mode is the default (opposite of OCI).
+Nested directory paths (`"a/b/c"`) resolve in a single round-trip: one recursive `MKD` on create, one existence probe on open.
 
 ```csharp
 var hub = await FtpFileHub.ConnectAsync(

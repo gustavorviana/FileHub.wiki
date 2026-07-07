@@ -15,7 +15,6 @@ The root is created automatically if it doesn't exist.
 | Constructor | Use |
 |---|---|
 | `LocalFileHub(rootPath)` | Absolute or relative path. Relative resolves against the current working directory. Leading `~` resolves against `AppDomain.CurrentDomain.BaseDirectory`. |
-| `LocalFileHub(rootPath, DirectoryPathMode)` | Same, with explicit path mode. Default is `OpenIntermediates`. |
 
 ```csharp
 // Absolute
@@ -28,7 +27,7 @@ var root = Path.Combine(
 var hub = new LocalFileHub(root);
 ```
 
-See [`DirectoryPathMode`](API#directorypathmode) for the `Direct` vs `OpenIntermediates` trade-off. On Local, `Direct` lets `Directory.CreateDirectory` create every intermediate in a single syscall.
+Nested directory paths (`"a/b/c"`) resolve in one shot: `Directory.CreateDirectory` creates every intermediate in a single syscall, and `TryOpenDirectory` checks the full path with one `Directory.Exists`.
 
 ## Copy / move progress
 

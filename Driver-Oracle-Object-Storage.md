@@ -24,12 +24,12 @@ Both produce an `OciHubOptions` passed to `OracleObjectStorageFileHub.Create(...
 
 | Factory | Required | Optional | Use |
 |---|---|---|---|
-| `OciHubOptions.FromConfigFile(bucketName, profile?, configFilePath?, rootPath?, pathMode?)` | `bucketName` | `profile` (default `"DEFAULT"`), `configFilePath` (default `~/.oci/config`), `rootPath`, `pathMode` | Region from profile, namespace via `GetNamespace`. Hub creates and owns the SDK client. |
-| `OciHubOptions.FromProvider(bucketName, IAuthenticationDetailsProvider, regionId, rootPath?, pathMode?)` | `bucketName`, `provider`, `regionId` | `rootPath`, `pathMode` | Instance principals, resource principals, custom. Namespace via `GetNamespace`. Hub creates and owns the SDK client. |
-| `OciHubOptions.FromProvider(bucketName, ConfigFileAuthenticationDetailsProvider, rootPath?, pathMode?)` | `bucketName`, `provider` | `rootPath`, `pathMode` | Region read from `provider.Region.RegionId` — no need to repeat. |
-| `OciHubOptions.FromClient(bucketName, ObjectStorageClient, regionId, namespace, rootPath?, pathMode?)` | `bucketName`, `client`, `regionId`, `namespace` | `rootPath`, `pathMode` | Reuse an existing client. **`regionId` and `namespace` both required** (no auto-resolution path). Caller keeps ownership; hub disposal is a no-op. |
+| `OciHubOptions.FromConfigFile(bucketName, profile?, configFilePath?, rootPath?)` | `bucketName` | `profile` (default `"DEFAULT"`), `configFilePath` (default `~/.oci/config`), `rootPath` | Region from profile, namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OciHubOptions.FromProvider(bucketName, IAuthenticationDetailsProvider, regionId, rootPath?)` | `bucketName`, `provider`, `regionId` | `rootPath` | Instance principals, resource principals, custom. Namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OciHubOptions.FromProvider(bucketName, ConfigFileAuthenticationDetailsProvider, rootPath?)` | `bucketName`, `provider` | `rootPath` | Region read from `provider.Region.RegionId` — no need to repeat. |
+| `OciHubOptions.FromClient(bucketName, ObjectStorageClient, regionId, namespace, rootPath?)` | `bucketName`, `client`, `regionId`, `namespace` | `rootPath` | Reuse an existing client. **`regionId` and `namespace` both required** (no auto-resolution path). Caller keeps ownership; hub disposal is a no-op. |
 
-`pathMode` defaults to `DirectoryPathMode.Direct`. When `rootPath` is not empty the factory ensures the prefix marker exists before returning.
+When `rootPath` is not empty the factory ensures the prefix marker exists before returning.
 
 ```csharp
 // Default ~/.oci/config + DEFAULT profile
@@ -192,28 +192,21 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 | Stub `Exists()` hit | 1 HEAD; flips `IsLoaded = true` |
 | Stub `SetBytes` / write | 1 PUT |
 
-## Directory path mode
+## Nested directory paths
 
-`CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`). The hub's `DirectoryPathMode` controls how many API calls that takes:
+`CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`) and resolve the whole path in a single request:
 
-| Mode | `CreateDirectory("a/b/c")` | `TryOpenDirectory("a/b/c")` | Default on |
-|---|---|---|---|
-| `Direct` | **1** `PUT` (leaf marker only) | **1** `HEAD` (+ optional 1 `LIST` on miss) | **OCI** |
-| `OpenIntermediates` | 3 `PUT`s + 3 `HEAD`s + up to 3 `LIST`s | 3 `HEAD`s + up to 3 `LIST`s | Local, Memory |
+| Operation | API cost |
+|---|---|
+| `CreateDirectory("a/b/c")` | **1** `PUT` (leaf marker only — no per-segment marker objects) |
+| `TryOpenDirectory("a/b/c")` | **1** `LIST(limit=1)` proving anything exists under the prefix |
 
 ```csharp
-// Default — 1 PUT
+// 1 PUT, regardless of depth
 hub.Root.CreateDirectory("2026/01/invoices");
-
-// Opt into intermediate markers if downstream tooling expects them
-var verbose = OracleObjectStorageFileHub.Create(
-    OciHubOptions.FromConfigFile(
-        "reports",
-        rootPath: "tenants/acme",
-        pathMode: DirectoryPathMode.OpenIntermediates));
 ```
 
-Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
+Path-traversal guards (`..`, `.`, absolute paths) always apply.
 
 ## ⚠️ Pagination
 

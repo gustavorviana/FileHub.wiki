@@ -9,11 +9,7 @@ var hub = new MemoryFileHub();          // Root.Name = "root"
 var hub = new MemoryFileHub("mnt");     // Root.Name = "mnt"
 ```
 
-The `DirectoryPathMode` overload is accepted for symmetry with cloud drivers but has no practical effect — intermediate directories always materialise in the dictionary hierarchy.
-
-```csharp
-var hub = new MemoryFileHub("mnt", DirectoryPathMode.Direct);  // same as default
-```
+Nested directory paths (`"a/b/c"`) walk the in-process dictionary hierarchy — intermediate directories always materialise, no I/O involved.
 
 ## Interface
 

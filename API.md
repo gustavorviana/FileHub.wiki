@@ -11,7 +11,6 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 - [ILazyLoad](#ilazyload)
 - [FileWriteOptions](#filewriteoptions)
 - [FileMetadata](#filemetadata)
-- [DirectoryPathMode](#directorypathmode)
 - [TransferStatus](#transferstatus)
 - [FileListOffset](#filelistoffset)
 - [FileHubException](#filehubexception)
@@ -132,7 +131,7 @@ foreach (var f in hub.Root.GetFiles("*.log"))
     Console.WriteLine(f.Path);
 ```
 
-Nested-path behaviour is controlled by [`DirectoryPathMode`](#directorypathmode) on the hub. Defaults: `Local`, `Memory`, `Ftp` → `OpenIntermediates`; `AmazonS3`, `OracleObjectStorage` → `Direct`.
+Nested paths are resolved as a whole in the fewest operations the backend supports: one recursive `mkdir` on disk, one `PUT`/`LIST` on object storage, one recursive `MKD`/probe on FTP, an in-process walk in memory. Missing intermediates are created implicitly by `CreateDirectory`.
 
 ## FileEntry
 
@@ -410,21 +409,6 @@ public class FileMetadata
 ```
 
 There are **no** setters, **no** `IsModified` flag, and **no** `SetTags` — to change metadata, pass [`FileWriteOptions`](#filewriteoptions) to the next write call. Driver subclasses add read-only typed properties — see [`AmazonS3FileMetadata`](Driver-Amazon-S3#metadata) (adds `StorageClass`, `ServerSideEncryption`).
-
-## DirectoryPathMode
-
-```csharp
-public enum DirectoryPathMode { OpenIntermediates, Direct }
-```
-
-Controls how a `FileDirectory` resolves nested paths (`"a/b/c"`) passed to `CreateDirectory` / `TryOpenDirectory` (and the descent step of `CreateFile("a/b/c.txt")`).
-
-| Mode | Behaviour | Default on |
-|---|---|---|
-| `OpenIntermediates` | Resolve each segment individually (open-or-create per segment). | Local, Memory, FTP |
-| `Direct` | Skip intermediate probing; one call on the leaf (single `PUT`/`HEAD` on object storage, recursive `mkdir` on disk). | Amazon S3, Oracle Object Storage |
-
-Set on the hub constructor / factory. Per-driver cost matrices: [S3](Driver-Amazon-S3#directory-path-mode), [OCI](Driver-Oracle-Object-Storage#directory-path-mode), [FTP](Driver-Ftp#directory-path-mode).
 
 ## TransferStatus
 

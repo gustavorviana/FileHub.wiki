@@ -31,12 +31,12 @@ Both produce an `S3HubOptions` passed to `AmazonS3FileHub.Create(...)` (or `Crea
 
 | Factory | Required | Optional | Use |
 |---|---|---|---|
-| `S3HubOptions.FromProfile(bucketName, profile?, region?, rootPath?, pathMode?)` | `bucketName` | `profile` (default `"default"`), `region` (read from profile when omitted), `rootPath`, `pathMode` | Reads `~/.aws/credentials`. Hub creates and owns the SDK client. |
-| `S3HubOptions.FromCredentials(bucketName, credentials, region, rootPath?, pathMode?)` | `bucketName`, `credentials`, `region` | `rootPath`, `pathMode` | Explicit `AWSCredentials` (IAM role, instance profile, env vars, STS). Hub creates and owns the SDK client. |
-| `S3HubOptions.FromClient(bucketName, IAmazonS3, region, rootPath?, pathMode?)` | `bucketName`, `client`, `region` | `rootPath`, `pathMode` | Reuse an existing `IAmazonS3`. Caller keeps ownership; hub disposal is a no-op. |
-| `S3HubOptions.FromClient(bucketName, AmazonS3Client, rootPath?, pathMode?)` | `bucketName`, `client` | `rootPath`, `pathMode` | Same as above but takes an `AmazonS3Client` directly — region is read from `client.Config.RegionEndpoint`. |
+| `S3HubOptions.FromProfile(bucketName, profile?, region?, rootPath?)` | `bucketName` | `profile` (default `"default"`), `region` (read from profile when omitted), `rootPath` | Reads `~/.aws/credentials`. Hub creates and owns the SDK client. |
+| `S3HubOptions.FromCredentials(bucketName, credentials, region, rootPath?)` | `bucketName`, `credentials`, `region` | `rootPath` | Explicit `AWSCredentials` (IAM role, instance profile, env vars, STS). Hub creates and owns the SDK client. |
+| `S3HubOptions.FromClient(bucketName, IAmazonS3, region, rootPath?)` | `bucketName`, `client`, `region` | `rootPath` | Reuse an existing `IAmazonS3`. Caller keeps ownership; hub disposal is a no-op. |
+| `S3HubOptions.FromClient(bucketName, AmazonS3Client, rootPath?)` | `bucketName`, `client` | `rootPath` | Same as above but takes an `AmazonS3Client` directly — region is read from `client.Config.RegionEndpoint`. |
 
-`pathMode` defaults to `DirectoryPathMode.Direct`. When `rootPath` is not empty the factory ensures the prefix marker exists on the bucket before returning.
+When `rootPath` is not empty the factory ensures the prefix marker exists on the bucket before returning.
 
 ```csharp
 // Profile (~/.aws/credentials)
@@ -201,16 +201,16 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 | Stub `Exists()` hit | 1 HEAD; flips `IsLoaded = true` |
 | Stub `SetBytes` / write | 1 PUT |
 
-## Directory path mode
+## Nested directory paths
 
-`CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`). The hub's `DirectoryPathMode` controls the API cost:
+`CreateDirectory` and `TryOpenDirectory` accept nested paths (`"a/b/c"`, `"a\b\c"`) and resolve the whole path in a single request:
 
-| Mode | `CreateDirectory("a/b/c")` | `TryOpenDirectory("a/b/c")` | Default on |
-|---|---|---|---|
-| `Direct` | **1** `PUT` (leaf marker only) | **1** `HEAD` (+ optional 1 `LIST` on miss) | **S3** |
-| `OpenIntermediates` | 3 `PUT`s + 3 `HEAD`s + up to 3 `LIST`s | 3 `HEAD`s + up to 3 `LIST`s | Local, Memory |
+| Operation | API cost |
+|---|---|
+| `CreateDirectory("a/b/c")` | **1** `PUT` (leaf marker only — no per-segment marker objects) |
+| `TryOpenDirectory("a/b/c")` | **1** `LIST(limit=1)` proving anything exists under the prefix |
 
-Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
+Path-traversal guards (`..`, `.`, absolute paths) always apply.
 
 ## Pagination
 

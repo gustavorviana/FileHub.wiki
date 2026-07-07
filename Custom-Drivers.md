@@ -99,7 +99,7 @@ Matches the pattern used by the OCI driver.
 
 ## Nested paths
 
-If you want `CreateDirectory("a/b/c")` to descend, use `NestedPath.TrySplit` inside your `CreateDirectory` / `TryOpenDirectory` and recurse. Respect [`DirectoryPathMode`](API#directorypathmode) on the hub for cost-optimised backends.
+`CreateDirectoryAsync` / `TryOpenDirectoryAsync` receive the whole nested path (`"a/b/c"`). Split and validate it with `PathUtil.SplitAndValidateSegments`, then resolve it in the fewest operations your backend supports (one recursive `mkdir`, one `PUT`/`LIST` on object storage) — see the S3/OCI/FTP directories for reference implementations.
 
 ## Cached metadata
 
