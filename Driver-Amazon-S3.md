@@ -384,19 +384,20 @@ Each read pulls a 10 MiB window via `GetObject` with a `Range` header; the strea
 
 ### Write stream (`GetWriteStream` / `GetWriteStreamAsync`) — single PUT, spills to multipart
 
-Writes are buffered in memory up to the S3 minimum part size (5 MiB). Payloads that stay under the threshold commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** — memory usage stays constant regardless of total size, so any payload is safe through any write path (`SetBytes`, `CopyFromStream`, cross-driver `CopyTo`). Implications:
+Writes are buffered in memory up to the configured threshold (32 MiB by default). Payloads that stay under it commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** using configurable parts (64 MiB by default). Configure the hub with `S3HubOptions.Multipart = new MultipartStreamOptions(threshold, partSize)`, or override one write with `S3WriteOptions.Multipart`. Implications:
 
-- **Small payloads (≤ 5 MiB)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
-- **Large payloads (> 5 MiB)**: multipart under the hood — up to 5 TiB, constant ~5 MiB buffer. After the spill, `Flush` is a no-op (S3 cannot append; the object materializes at `CompleteMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed.
+- **Payloads within the threshold (32 MiB by default)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
+- **Payloads past the threshold**: multipart under the hood with a bounded part buffer (64 MiB by default). After the spill, `Flush` is a no-op (S3 cannot append; the object materializes at `CompleteMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed. S3 permits at most 10,000 parts; increase `PartSize` for objects beyond roughly 625 GiB with the default.
 - Metadata: open the stream with `GetWriteStream(options)` to apply [`S3WriteOptions`](#metadata) on commit — both paths honour them (`PutObject` headers, or bound at `CreateMultipartUpload`). The options live with the stream — an abandoned write stream never affects a later write. Without options, no metadata headers are sent and bucket defaults apply.
+- Preference: `GetWriteStream(options, WriteStreamPreference.Multipart)` starts multipart on the first written byte (skip the buffering phase — payload known large); `WriteStreamPreference.Single` never spills (whole payload buffers for one `PutObject` — caller owns the memory cost). Default `Auto` = the threshold behaviour above. See [API → WriteStreamPreference](API#writestreampreference).
 
 ### Write stream via multipart (`IMultipartUploadable.GetMultipartWriteStream`) — chunked
 
 See the [Multipart upload](#multipart-upload) section for the full contract. Key differences from the regular write stream:
 
-- **Constant memory** — local buffer caps at 5 MiB; data rolls over to `UploadPart` as soon as the buffer fills.
-- **Up to 5 TiB** per object (10,000 parts × 5 GiB each).
-- `Flush` is a **no-op**. S3 rejects intermediate parts below 5 MiB, so partial buffers can't be pushed; the auto-rollover inside `WriteAsync` handles part uploads at the right boundary. `Dispose` flushes the trailing (possibly < 5 MiB) part and calls `CompleteMultipartUpload`.
+- **Bounded memory** — the local buffer caps at the configured part size (64 MiB by default); data rolls over to `UploadPart` as soon as it fills.
+- **At most 10,000 parts** per upload; choose `PartSize` according to the largest expected object.
+- `Flush` is a **no-op**. The auto-rollover inside `WriteAsync` uploads complete configured parts; `Dispose` uploads the trailing smaller part and calls `CompleteMultipartUpload`.
 - Errors during writes call `AbortMultipartUpload` so no orphan parts are billed.
 
 ### One stream at a time
@@ -409,19 +410,21 @@ Only **one** stream open per file at a time — a second `GetReadStream` / `GetW
 
 ### Backend streams bytes — `IMultipartUploadable`
 
-Use when the backend has the bytes (server-side generation, long-running import). Opens a write stream that chunks data into 5 MiB parts as bytes arrive, uploads each part, and commits on dispose:
+Use when the backend has the bytes (server-side generation, long-running import). Opens a write stream that chunks data using the configured part size, uploads each part, and commits on dispose:
 
 ```csharp
 var file = hub.Root.CreateFile("dataset.parquet");
 if (file is IMultipartUploadable mp)
 {
-    using var stream = await mp.GetMultipartWriteStreamAsync(ct);
+    using var stream = await mp.GetMultipartWriteStreamAsync(cancellationToken: ct);
     await someLargeSource.CopyToAsync(stream, ct);
     // Dispose commits via CompleteMultipartUpload. Any exception aborts.
 }
 ```
 
-Constant memory usage (~5 MiB buffer) regardless of total size, and S3 allows up to 5 TiB per multipart object. If the stream is disposed with an error, `AbortMultipartUpload` fires to avoid orphan parts being billed.
+Bounded memory usage (64 MiB by default) regardless of total size. S3 permits 10,000 parts, so choose a larger configured part size for very large objects. If the stream is disposed with an error, `AbortMultipartUpload` fires to avoid orphan parts being billed.
+
+By name, without resolving a file handle first: `AmazonS3Directory` implements [`IMultipartUploadableDirectory`](API#imultipartuploadabledirectory). Opening the stream starts the multipart upload; the final object materializes only when the stream commits on disposal.
 
 ### Backend hands off via presigned URLs — `IMultipartUploadSignable`
 

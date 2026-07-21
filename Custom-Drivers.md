@@ -35,20 +35,29 @@ public class MyDirectory : FileDirectory
         Path = parent == null ? name : System.IO.Path.Combine(parent.Path, name);
     }
 
-    public override bool Exists()                       => true;
-    public override bool FileExists(string name)        => /* ... */;
-    public override bool DirectoryExists(string name)   => /* ... */;
+    public override bool Exists() => true;
 
-    public override FileEntry CreateFile(string name)
+    public override Task<bool> FileExistsAsync(string name, CancellationToken ct = default)      => /* ... */;
+    public override Task<bool> DirectoryExistsAsync(string name, CancellationToken ct = default) => /* ... */;
+
+    public override async Task<FileEntry> CreateFileAsync(string name, CancellationToken ct = default)
     {
         ThrowIfReadOnly();
         ValidateName(name);
-        /* backend call */
+        await /* backend call */;
         return new MyFile(this, name);
     }
 
-    // + TryOpenFile, GetFiles, CreateDirectory, TryOpenDirectory,
-    //   GetDirectories, Delete(), Delete(name), Rename, MoveTo, CopyTo
+    // + TryOpenFileAsync, CreateDirectoryAsync, TryOpenDirectoryAsync,
+    //   DeleteAsync(), DeleteAsync(name), GetFiles, GetDirectories
+    //
+    // Async is the source of truth: those are the abstract members. The base
+    // class provides every sync sibling (CreateFile, FileExists, Delete, ...)
+    // by bridging to your async implementation — override a sync method only
+    // when your backend is natively synchronous (see below). Enumeration
+    // (GetFiles/GetDirectories) is the exception: the abstract surface is the
+    // sync pull model, and the *Async enumerators wrap it unless you override
+    // them for native pagination.
 }
 
 public class MyFile : FileEntry
@@ -77,25 +86,39 @@ public class MyFile : FileEntry
 3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see `PathUtil.EnsureWithinRootPrefix` in the core package).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
-6. **Implement `FileExists` and `DirectoryExists` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
+6. **Implement `FileExistsAsync` and `DirectoryExistsAsync` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
 7. **Honour `overwrite` if you override the copy/move fast path.** `FileEntry.CopyTo`/`MoveTo` take `bool overwrite = true`; the base guards it via `FileDirectory.Exists`/`ExistsAsync` and throws `FileAlreadyExistsException`. If you override for a native same-backend path (server-side copy/rename), re-check `overwrite: false` with an `Exists` probe before the server op — it overwrites by default. Likewise **`Rename` must never overwrite**: probe first and throw `FileAlreadyExistsException` on a taken name.
-8. **Optionally override `Exists(string name)` / `CombineChildPath`.** The base `Exists(name)` does a file-then-directory probe; if one backend request can answer "is anything at this name?" (e.g. a single LIST on object storage), override it. Override `CombineChildPath` when child paths don't use the driver-neutral `/` separator (the Local driver joins with the OS-native separator).
+8. **Optionally override `ExistsAsync(string name)` / `CombineChildPath`.** The base `ExistsAsync(name)` does a file-then-directory probe; if one backend request can answer "is anything at this name?" (e.g. a single LIST on object storage), override it. Override `CombineChildPath` when child paths don't use the driver-neutral `/` separator (the Local driver joins with the OS-native separator).
 
-## Async backends
+## Async first
 
-Sync delegates to async — don't implement both rails independently.
+On `FileDirectory` the abstract surface is async — you implement `DeleteAsync`, `CreateFileAsync`, etc., and the base class supplies every sync sibling by bridging to them (thread-pool offload + block, deadlock-safe under a `SynchronizationContext`). Don't implement both rails independently:
 
 ```csharp
-public override void Delete() => DeleteAsync().GetAwaiter().GetResult();
-
 public override async Task DeleteAsync(CancellationToken ct = default)
 {
     ThrowIfReadOnly();
     await client.DeleteAsync(Key, ct).ConfigureAwait(false);
+    // base Delete() bridges here — nothing else to write
 }
 ```
 
-Matches the pattern used by the OCI driver.
+Matches the pattern used by the S3/OCI/FTP drivers.
+
+For a natively synchronous backend (in-process state, local file system), invert locally: put the logic in a sync override and implement the async abstract as a thin wrapper, skipping the bridge hop:
+
+```csharp
+public override void Delete() { ThrowIfReadOnly(); /* sync backend call */ }
+
+public override Task DeleteAsync(CancellationToken ct = default)
+{
+    ct.ThrowIfCancellationRequested();
+    Delete();
+    return Task.CompletedTask;
+}
+```
+
+Matches the Memory/Local drivers.
 
 ## Nested paths
 
@@ -158,7 +181,7 @@ public override async Task<FileMetadata> GetMetadataAsync(CancellationToken ct =
 
 ## Lazy open-or-create
 
-If your backend lets you produce a directory handle without a server round-trip, override `OpenOrCreateChildDirectory` (the hook called by `OpenDirectory(name, createIfNotExists: true)` and the descent step of nested `CreateFile`/`OpenFile`) to skip the probe entirely. For files, override `CreateFile` and `TryOpenFile` to return a *stub* directly:
+If your backend lets you produce a directory handle without a server round-trip, override `OpenOrCreateChildDirectoryAsync` (the hook called by `OpenDirectory(name, createIfNotExists: true)` and the descent step of nested `CreateFile`/`OpenFile`) to skip the probe entirely. For files, override `CreateFileAsync` and `TryOpenFileAsync` to return a *stub* directly:
 
 - The file stub starts with `Length = -1`, default timestamps, empty metadata.
 - Writes materialise it; `Exists()` triggers the first stat; reads from a never-materialised stub return 0 bytes.
@@ -234,10 +257,10 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 - [ ] `ValidateName(name)` on every caller-supplied leaf
 - [ ] Sandbox enforcement where the backend has a path/key namespace
 - [ ] SDK types/exceptions kept internal; wrapped into `FileHubException` when I/O-shaped
-- [ ] Optional: real async rail for network-bound backends
+- [ ] Async abstracts implemented against the backend's native rail (async for network-bound, sync-wrapped for in-process/local)
 - [ ] Optional: `IRefreshable` on file/directory classes that cache metadata
 - [ ] Optional: per-object metadata — apply `FileWriteOptions` on the write path + override `GetMetadataAsync`
 - [ ] Optional: `ILazyLoad` on file classes that can be returned in an unloaded state
-- [ ] Optional: override `OpenOrCreateChildDirectory` (and return file stubs from `CreateFile`/`TryOpenFile`) for zero-call open-or-create
+- [ ] Optional: override `OpenOrCreateChildDirectoryAsync` (and return file stubs from `CreateFileAsync`/`TryOpenFileAsync`) for zero-call open-or-create
 - [ ] Optional: `IUrlAccessible` on the file class
 - [ ] Optional: `Dispose()` overridden for unmanaged resources
