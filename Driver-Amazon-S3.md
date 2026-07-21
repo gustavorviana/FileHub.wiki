@@ -389,11 +389,9 @@ Writes are buffered in memory up to the configured threshold (32 MiB by default)
 - **Payloads within the threshold (32 MiB by default)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
 - **Payloads past the threshold**: multipart under the hood with a bounded part buffer (64 MiB by default). After the spill, `Flush` is a no-op (S3 cannot append; the object materializes at `CompleteMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed. S3 permits at most 10,000 parts; increase `PartSize` for objects beyond roughly 625 GiB with the default.
 - Metadata: open the stream with `GetWriteStream(options)` to apply [`S3WriteOptions`](#metadata) on commit — both paths honour them (`PutObject` headers, or bound at `CreateMultipartUpload`). The options live with the stream — an abandoned write stream never affects a later write. Without options, no metadata headers are sent and bucket defaults apply.
-- Preference: `GetWriteStream(options, WriteStreamPreference.Multipart)` starts multipart on the first written byte (skip the buffering phase — payload known large); `WriteStreamPreference.Single` never spills (whole payload buffers for one `PutObject` — caller owns the memory cost). Default `Auto` = the threshold behaviour above. See [API → WriteStreamPreference](API#writestreampreference).
+- Preference: set `S3WriteOptions.StreamPreference = WriteStreamPreference.Multipart` to start multipart on the first written byte (skip the buffering phase — payload known large); `Single` never spills (whole payload buffers for one `PutObject` — caller owns the memory cost). Default `Auto` = the threshold behaviour above. Because the preference lives in the options object, `SetBytes`, `SetText` and `CopyFromStream` honor it too. See [API → WriteStreamPreference](API#writestreampreference).
 
-### Write stream via multipart (`IMultipartUploadable.GetMultipartWriteStream`) — chunked
-
-See the [Multipart upload](#multipart-upload) section for the full contract. Key differences from the regular write stream:
+When multipart is selected explicitly or reached automatically:
 
 - **Bounded memory** — the local buffer caps at the configured part size (64 MiB by default); data rolls over to `UploadPart` as soon as it fills.
 - **At most 10,000 parts** per upload; choose `PartSize` according to the largest expected object.
@@ -402,29 +400,30 @@ See the [Multipart upload](#multipart-upload) section for the full contract. Key
 
 ### One stream at a time
 
-Only **one** stream open per file at a time — a second `GetReadStream` / `GetWriteStream` / `GetMultipartWriteStream` call before the first is disposed throws `InvalidOperationException`. Mixed read and write are the same restriction — dispose before opening another.
+Only **one** stream open per file at a time — a second `GetReadStream` / `GetWriteStream` call before the first is disposed throws `InvalidOperationException`. Mixed read and write are the same restriction — dispose before opening another.
 
 ## Multipart upload
 
-`AmazonS3File` implements two optional capabilities for large uploads, both living in the core (`FileHub` package) so they're reusable across future drivers.
+`AmazonS3File` supports two multipart paths: the regular write stream when the backend owns the bytes, and the optional signed-part capability when clients upload directly to S3.
 
-### Backend streams bytes — `IMultipartUploadable`
+### Backend streams bytes — regular write stream
 
 Use when the backend has the bytes (server-side generation, long-running import). Opens a write stream that chunks data using the configured part size, uploads each part, and commits on dispose:
 
 ```csharp
 var file = hub.Root.CreateFile("dataset.parquet");
-if (file is IMultipartUploadable mp)
+var options = new S3WriteOptions
 {
-    using var stream = await mp.GetMultipartWriteStreamAsync(cancellationToken: ct);
-    await someLargeSource.CopyToAsync(stream, ct);
-    // Dispose commits via CompleteMultipartUpload. Any exception aborts.
-}
+    StreamPreference = WriteStreamPreference.Multipart,
+};
+using var stream = await file.GetWriteStreamAsync(options, ct);
+await someLargeSource.CopyToAsync(stream, ct);
+// Dispose commits via CompleteMultipartUpload. Any exception aborts.
 ```
 
 Bounded memory usage (64 MiB by default) regardless of total size. S3 permits 10,000 parts, so choose a larger configured part size for very large objects. If the stream is disposed with an error, `AbortMultipartUpload` fires to avoid orphan parts being billed.
 
-By name, without resolving a file handle first: `AmazonS3Directory` implements [`IMultipartUploadableDirectory`](API#imultipartuploadabledirectory). Opening the stream starts the multipart upload; the final object materializes only when the stream commits on disposal.
+To write by name without materializing an empty placeholder first, open a lazy file stub and then request its write stream: `directory.OpenFile(name, createIfNotExists: true).GetWriteStreamAsync(options, ct)`.
 
 ### Backend hands off via presigned URLs — `IMultipartUploadSignable`
 
@@ -455,7 +454,7 @@ await signable.CompleteSignedMultipartUploadAsync(session.UploadId, clientReport
 
 Metadata behavior on multipart:
 
-- Both `IMultipartUploadable.GetMultipartWriteStream(options)` and the signed `IMultipartUploadSignable` flow accept [`FileWriteOptions`](API#filewriteoptions) — pass `S3WriteOptions` for storage class / SSE. The values are bound to the object at `CreateMultipartUpload`; the write stream re-applies them to the cached snapshot when the upload completes. Omit the options (or pass `null`) for bucket defaults.
+- The regular write stream and the signed `IMultipartUploadSignable` flow accept [`FileWriteOptions`](API#filewriteoptions) — pass `S3WriteOptions` for storage class / SSE. On the multipart stream path, values are bound at `CreateMultipartUpload` and applied to the cached snapshot when the upload completes. Omit the options (or pass `null`) for bucket defaults.
 - `BeginSignedMultipartUploadAsync(spec, expiresIn, options)` — applies the options at `CreateMultipartUpload`; they take effect on the object when the client completes the upload.
 - `CompleteSignedMultipartUploadAsync` — calls `CompleteMultipartUpload` with the client-returned ETags. The bytes never passed through the backend, so the file's cached `Length`/metadata snapshot is invalidated (`IsLoaded` returns `false`); the next metadata access — or an explicit `Refresh()` — fires one HEAD to re-sync.
 - `AbortSignedMultipartUploadAsync` — calls `AbortMultipartUpload`.
@@ -601,7 +600,7 @@ The test project [`FileHub.AmazonS3.Tests`](../tests/FileHub.AmazonS3.Tests) shi
 | Test class | Covers | Required env vars |
 |---|---|---|
 | [`RealS3ClientIntegrationTests`](../tests/FileHub.AmazonS3.Tests/Integration/RealS3ClientIntegrationTests.cs) | Upload / download / delete, 404 mapping, presigned GET | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `FILEHUB_S3_BUCKET` |
-| [`RealS3MultipartIntegrationTests`](../tests/FileHub.AmazonS3.Tests/Integration/RealS3MultipartIntegrationTests.cs) | `IMultipartUploadable` stream round-trip (6 MiB → 2 parts), presigned multipart PUT flow with real `HttpClient` | Same as above |
+| [`RealS3MultipartIntegrationTests`](../tests/FileHub.AmazonS3.Tests/Integration/RealS3MultipartIntegrationTests.cs) | Regular write-stream multipart round-trip (6 MiB → 2 parts), presigned multipart PUT flow with real `HttpClient` | Same as above |
 | [`RealS3CrossTargetIntegrationTests`](../tests/FileHub.AmazonS3.Tests/Integration/RealS3CrossTargetIntegrationTests.cs) | `CopyTo` cross-bucket, `CopyTo` cross-region (routing through destination's endpoint) | Above **plus** `FILEHUB_S3_BUCKET_B`, `AWS_REGION_B` |
 
 ```bash

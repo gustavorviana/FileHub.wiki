@@ -165,12 +165,12 @@ Every write entry point takes an optional [`FileWriteOptions`](#filewriteoptions
 |---|---|
 | `SetText(content, Encoding, FileWriteOptions)` | `SetTextAsync(content, Encoding, FileWriteOptions, ct)` |
 | `SetBytes(buffer, FileWriteOptions)` | `SetBytesAsync(buffer, FileWriteOptions, ct)` |
-| `GetWriteStream(FileWriteOptions, WriteStreamPreference)` | `GetWriteStreamAsync(FileWriteOptions, WriteStreamPreference, ct)` |
+| `GetWriteStream(FileWriteOptions)` | `GetWriteStreamAsync(FileWriteOptions, ct)` |
 | `CopyFromStream(Stream, FileWriteOptions)` / `CopyFromStream(Stream, FileWriteOptions, IProgress<TransferStatus>)` | `CopyFromStreamAsync(Stream, FileWriteOptions, ct)` / `CopyFromStreamAsync(Stream, FileWriteOptions, IProgress<TransferStatus>, ct)` |
 
 ### WriteStreamPreference
 
-`GetWriteStream` / `GetWriteStreamAsync` take an optional `WriteStreamPreference` hinting how the stream should commit. Drivers without a multipart surface (Local, Memory, FTP) ignore it silently — same contract as unsupported `FileWriteOptions` fields.
+Set `FileWriteOptions.StreamPreference` to hint how the write should commit. Because the preference lives in the common options object, it applies consistently to `SetBytes`, `SetText`, `CopyFromStream` and `GetWriteStream`. Drivers without a multipart surface (Local, Memory, FTP) ignore it silently — the same contract as unsupported `FileWriteOptions` fields.
 
 | Value | Behaviour on S3 / OCI |
 |---|---|
@@ -182,15 +182,19 @@ The policy is grouped in one immutable value:
 
 ```csharp
 new MultipartStreamOptions(
-    threshold: 32L * 1024 * 1024,
-    partSize: 64L * 1024 * 1024)
+    threshold: 32 * 1024 * 1024,
+    partSize: 64 * 1024 * 1024)
 ```
 
 Set it on `S3HubOptions.Multipart` / `OciHubOptions.Multipart` for the whole hub, or on the provider-specific `S3WriteOptions.Multipart` / `OciWriteOptions.Multipart` for one write. The per-write value replaces the complete hub policy. `Single` ignores both values; `Multipart` ignores `Threshold` but uses `PartSize`.
 
 ```csharp
 // Known-large payload: skip the initial single-request buffer.
-using var stream = await file.GetWriteStreamAsync(null, WriteStreamPreference.Multipart, ct);
+var options = new FileWriteOptions
+{
+    StreamPreference = WriteStreamPreference.Multipart,
+};
+using var stream = await file.GetWriteStreamAsync(options, ct);
 await source.CopyToAsync(stream, ct);
 ```
 
@@ -369,37 +373,10 @@ if (file is ILazyLoad lazy && !lazy.IsLoaded)
         Console.WriteLine(file.Length);
     else
         file.SetBytes(payload); // 1 PUT; commit also flips IsLoaded.
-}W
+}
 ```
 
 Reading from a stub that doesn't exist on the server returns 0 bytes silently — `Exists()` is the contract for "is there really something here".
-
-## IMultipartUploadableDirectory
-
-```csharp
-public interface IMultipartUploadableDirectory : IMultipartCapable
-{
-    Stream       GetMultipartWriteStream(string name, FileWriteOptions options = null);
-    Task<Stream> GetMultipartWriteStreamAsync(string name, FileWriteOptions options = null, CancellationToken ct = default);
-}
-```
-
-Opens a multipart write stream for a file **by name** — no `FileEntry` handle needed first. Nested paths accepted (same rules as `OpenFile`); the object materializes when the stream is disposed. Same stream contract as [`IMultipartUploadable`](API#write-with-options): dispose commits, an exception during a write aborts.
-
-| Driver | Directory implements it? |
-|---|---|
-| `LocalDirectory`, `MemoryDirectory` | No |
-| `AmazonS3Directory` | Yes |
-| `OracleObjectStorageDirectory` | Yes |
-| `FtpDirectory` | No |
-
-```csharp
-if (hub.Root is IMultipartUploadableDirectory mp)
-{
-    using var stream = await mp.GetMultipartWriteStreamAsync("reports/2026/big.parquet", cancellationToken: ct);
-    await source.CopyToAsync(stream, ct);
-}
-```
 
 ## FileWriteOptions
 
@@ -416,6 +393,7 @@ Options applied at write time via the optional `FileWriteOptions` parameter on [
 ```csharp
 public class FileWriteOptions
 {
+    public WriteStreamPreference StreamPreference { get; set; } = WriteStreamPreference.Auto;
     public string ContentType { get; set; }   // MIME type, e.g. "image/png"; null = driver default
     public string CacheControl { get; set; }  // HTTP Cache-Control header; null = omit
     public IReadOnlyDictionary<string, string> Metadata { get; set; }   // free-form key/value tags
@@ -424,6 +402,7 @@ public class FileWriteOptions
 
 | Field | Type | Default | Maps to |
 |---|---|---|---|
+| `StreamPreference` | `WriteStreamPreference` | `Auto` | Write strategy (`Auto`, `Single`, or `Multipart`); ignored by drivers without multipart support |
 | `ContentType` | `string` | `null` (backend default) | `Content-Type` header |
 | `CacheControl` | `string` | `null` (omitted) | HTTP `Cache-Control` header |
 | `Metadata` | `IReadOnlyDictionary<string,string>` | `null` | Backend user-metadata (`x-amz-meta-*` on S3, OCI `opc-meta-*`) |

@@ -21,7 +21,7 @@ Not yet, planned. Track on the [issue tracker](https://github.com/gustavorviana/
 
 ### Should I depend on `IFileHub` or on the driver marker (e.g. `ILocalFileHub`)?
 
-Default to `IFileHub`. Use the marker only when a consumer genuinely needs a backend-specific guarantee (URL access, multipart upload, etc.) — and even then prefer casting to the capability interface (`IUrlAccessible`, `IMultipartUploadable`) rather than to the driver type.
+Default to `IFileHub`. Use the marker only when a consumer genuinely needs a backend-specific guarantee. Prefer capability interfaces such as `IUrlAccessible`, `ISignedUploadable`, or `IMultipartUploadSignable` where available rather than casting directly to the driver type. Stream-based multipart writes use the common `FileWriteOptions.StreamPreference` API.
 
 ## Testing
 
