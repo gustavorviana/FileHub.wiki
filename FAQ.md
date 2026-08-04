@@ -42,10 +42,12 @@ More patterns: [Testing](Testing).
 
 For files, directories, sandbox enforcement, and read-only wrapping — yes. Search patterns (`GetFiles("*.log")`) now use the same globbing rules across both drivers (`*`, `?`, `[abc]` character classes), so a pattern that matches in tests matches in production.
 
+Search (`GetFiles`, glob patterns) is deliberately case-insensitive on **every** backend, including `LocalFileHub` on Linux — this diverges from `Directory.GetFiles`, which is case-sensitive there. A pattern that matches in tests matches in production regardless of host OS.
+
 The differences that remain:
 
 - Disposal / handle exhaustion semantics — Memory has no OS handle limits.
-- File system case sensitivity follows the host OS for `LocalFileHub`; `MemoryFileHub` is always case-insensitive.
+- File system case sensitivity for direct name lookups (`OpenFile("A.txt")` vs `OpenFile("a.txt")`) follows the host OS for `LocalFileHub`; `MemoryFileHub` is always case-insensitive.
 - Symlinks / reparse points — Memory has none.
 
 When you need true disk behaviour in a test, point `LocalFileHub` at `Path.GetTempPath()` and clean up afterwards.
@@ -66,13 +68,17 @@ Do **not** mock `IAmazonS3` / `ObjectStorageClient` directly — those are SDK t
 | Missing directory | `DirectoryNotFoundException` |
 | Sandbox escape (`..`, absolute, symlink out of root) | `FileHubException` |
 | Write on a read-only entry | `FileHubException` |
-| Invalid name (`null`, empty, `.`, `..`, path chars) | `ArgumentException` |
+| Invalid name (`null`, empty, `.`, `..`, path chars, or a `/`/`\` passed to `Rename`) | `ArgumentException` |
+| Access denied by the backend (all drivers incl. Local) | `UnauthorizedAccessException` |
 | Driver wraps an I/O-shaped backend failure | `FileHubException` (inner = SDK exception) |
 | Stream re-open on S3 / OCI while another is live | `InvalidOperationException` |
 | Copy succeeded, source delete failed during `MoveTo` | `PartialMoveException` |
-| Copy/move with `overwrite: false` onto an existing entry, or `Rename` onto a taken name | `FileAlreadyExistsException` |
+| Deleting a non-empty directory without `recursive: true` | `DirectoryNotEmptyException` |
+| Copy/move onto an existing entry (default `overwrite: false`), `CreateFile(name)` onto an existing target, or `Rename` onto a taken name | `FileAlreadyExistsException` |
 
-`FileHubException : IOException`, so generic `IOException` handlers catch every FileHub error.
+`FileHubException : IOException` and `FileAlreadyExistsException : FileHubException : IOException`, so a generic `IOException` handler catches every FileHub error — the refined types just let you catch narrower where you want to.
+
+`UnauthorizedAccessException` is surfaced as-is on every driver (including Local) — it is no longer wrapped in `FileHubException`.
 
 ### Cloud driver fails at construction with "Access Denied" — what's wrong?
 

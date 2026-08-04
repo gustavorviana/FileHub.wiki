@@ -50,10 +50,10 @@ public abstract class FileDirectory : FileSystemEntry
 
 | Sync | Async | Notes |
 |---|---|---|
-| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Create or truncate. Accepts nested paths and a trailing `/` or `\`. |
+| `CreateFile(name)` | `CreateFileAsync(name, ct)` | Throws `FileAlreadyExistsException` if a file or directory already exists at `name`. Accepts nested paths and a trailing `/` or `\`. |
 | `CreateFile(name, overwrite)` | `CreateFileAsync(name, overwrite, ct)` | `overwrite: true` ⇒ `DeleteIfExists` first. |
-| `OpenFile(name)` | `OpenFileAsync(name, ct)` | Throws if missing. Accepts nested paths. |
-| `OpenFile(name, createIfNotExists)` | `OpenFileAsync(name, createIfNotExists, ct)` | Open-or-create. Accepts nested paths. |
+| `OpenFile(name)` | `OpenFileAsync(name, ct)` | Throws `FileNotFoundException` if missing. Accepts nested paths. |
+| `OpenFile(name, createIfNotExists)` | `OpenFileAsync(name, createIfNotExists, ct)` | Open-or-create. `createIfNotExists: true` creates the leaf **and** any missing ancestor directories; `false` throws `FileNotFoundException`. Accepts nested paths. |
 | `TryOpenFile(name, out FileEntry)` | `TryOpenFileAsync(name, ct)` → `(FileEntry, bool)` | Non-throwing. Accepts nested paths. Async returns a tuple — `out` is unavailable across `await`. |
 | `GetFiles(pattern, offset, limit)` | `GetFilesAsync(pattern, offset, limit, ct)` | See [Usage → Pagination](Usage#pagination). |
 
@@ -62,8 +62,8 @@ public abstract class FileDirectory : FileSystemEntry
 | Sync | Async | Notes |
 |---|---|---|
 | `CreateDirectory(name)` | `CreateDirectoryAsync(name, ct)` | Accepts nested paths and a trailing `/` or `\`. |
-| `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws if missing. Accepts nested paths and a trailing separator. |
-| `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. Accepts nested paths and a trailing separator. |
+| `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws `DirectoryNotFoundException` if missing. Accepts nested paths and a trailing separator. |
+| `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. `createIfNotExists: true` creates the leaf **and** any missing ancestor directories; `false` throws `DirectoryNotFoundException`. Accepts nested paths and a trailing separator. |
 | `TryOpenDirectory(name, out FileDirectory)` | `TryOpenDirectoryAsync(name, ct)` → `(FileDirectory, bool)` | Non-throwing. Accepts nested paths and a trailing separator. Async returns a tuple. |
 | `GetDirectories(pattern)` | `GetDirectoriesAsync(pattern, ct)` | |
 
@@ -74,9 +74,9 @@ public abstract class FileDirectory : FileSystemEntry
 | `FileExists(name)` | `FileExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
 | `DirectoryExists(name)` | `DirectoryExistsAsync(name, ct)` | Accepts nested paths and a trailing separator. |
 | `Exists(name)` | `ExistsAsync(name, ct)` | File **or** directory at `name`. S3/OCI answer with one LIST; the base does file-then-dir. |
-| `Delete()` / `Delete(name)` / `DeleteIfExists(name)` | `DeleteAsync` siblings | The `name` form accepts nested paths and a trailing separator. |
-| `Rename(newName)` | `RenameAsync(newName, ct)` | Leaf name only. Never overwrites — throws `FileAlreadyExistsException` if the name is taken. |
-| `MoveTo(dir, name, progress, overwrite)` / `CopyTo(dir, name, progress, overwrite)` | `MoveToAsync` / `CopyToAsync` | Leaf name only. `overwrite` defaults to `true`; `false` throws `FileAlreadyExistsException` on conflict. |
+| `Delete(recursive)` / `Delete(name, recursive)` / `DeleteIfExists(name)` | `DeleteAsync` siblings | `recursive` defaults to `false` — a non-empty directory throws `DirectoryNotEmptyException` unless `recursive: true` (mirrors `System.IO.Directory.Delete`). `Delete(name)` is idempotent-silent when the target is missing. The `name` form accepts nested paths and a trailing separator. |
+| `Rename(newName)` | `RenameAsync(newName, ct)` | Leaf name only — a `newName` containing `/` or `\` throws `ArgumentException` (use `MoveTo` to relocate). Never overwrites — throws `FileAlreadyExistsException` if the name is taken. |
+| `MoveTo(dir, name, overwrite)` / `CopyTo(dir, name, overwrite)` | `MoveToAsync` / `CopyToAsync` | Leaf name only. `overwrite` defaults to `false` — an existing destination throws `FileAlreadyExistsException`; `overwrite: true` merges into it, replacing colliding leaves. |
 
 `FileExists` and `DirectoryExists` are intentionally separate. In object-storage drivers (S3/OCI) a key `foo` and a prefix `foo/` can coexist, so a single combined check would be ambiguous; in every backend the split also collapses to a single round-trip per call. Callers that want either should call both — or use `Exists(name)`, which answers "is *anything* here?" (the object-storage drivers override it to a single LIST instead of two probes).
 
@@ -227,12 +227,12 @@ Console.WriteLine(meta.Tags["owner"]);        // "team-x"
 
 | Sync | Async |
 |---|---|
-| `Delete()` | `DeleteAsync(ct)` |
-| `Rename(newName)` | `RenameAsync(newName, ct)` — never overwrites; throws `FileAlreadyExistsException` |
+| `Delete()` | `DeleteAsync(ct)` — idempotent-silent; deleting a missing file is a no-op on every backend |
+| `Rename(newName)` | `RenameAsync(newName, ct)` — leaf name only (a `/` or `\` throws `ArgumentException`); never overwrites, throws `FileAlreadyExistsException` on a taken name |
 | `MoveTo(dir, name, progress, overwrite)` | `MoveToAsync(dir, name, progress, overwrite, ct)` |
 | `CopyTo(newName, progress, overwrite)` / `CopyTo(dir, name, progress, overwrite)` | `CopyToAsync(...)` — cross-driver safe (falls back to stream copy) |
 
-`overwrite` defaults to `true` (clobber the destination). Pass `overwrite: false` to fail instead of replacing an existing entry — the copy/move throws `FileAlreadyExistsException` and the source is left untouched, no bytes written. On same-backend fast paths (object-store `CopyObject`, FTP `RNFR/RNTO`) the guard is a best-effort `Exists` probe, not atomic against a concurrent writer.
+`overwrite` defaults to `false`: an existing destination throws `FileAlreadyExistsException` and the source is left untouched, no bytes written. Pass `overwrite: true` to clobber the destination instead. A file never overwrites or deletes a directory. On same-backend fast paths (object-store `CopyObject`, FTP `RNFR/RNTO`) the guard is a best-effort `Exists` probe, not atomic against a concurrent writer.
 
 ### Tiny example
 
@@ -386,7 +386,7 @@ Options applied at write time via the optional `FileWriteOptions` parameter on [
 |---|---|
 | `AmazonS3FileHub` | yes (`ContentType`, `CacheControl`, `Metadata`, plus `StorageClass` / `ServerSideEncryption` via `S3WriteOptions`) |
 | `OracleObjectStorageFileHub` | yes (`ContentType`, `CacheControl`, `Metadata`) |
-| `MemoryFileHub` | yes — in-process storage |
+| `MemoryFileHub` | yes — `ContentType`, `CacheControl`, `Metadata` in-process storage (not `StreamPreference`) |
 | `LocalFileHub` | no — disk has no per-object metadata API |
 | `FtpFileHub` | no — protocol has no per-object metadata |
 
@@ -510,8 +510,11 @@ Extends `IOException` so callers that already catch I/O errors match it automati
 | Driver wraps an I/O-shaped backend failure | `FileHubException` |
 | File missing and not creating | `FileNotFoundException` |
 | Directory missing | `DirectoryNotFoundException` |
-| Copy/move with `overwrite: false` onto an existing entry, or `Rename` onto a taken name | `FileAlreadyExistsException` |
-| `null` / empty / invalid name (`..`, `.`, path chars) | `ArgumentException` |
+| Delete of a non-empty directory without `recursive: true` | `DirectoryNotEmptyException` |
+| Copy/move with `overwrite: false` (the default) onto an existing entry, or `Rename` onto a taken name | `FileAlreadyExistsException` |
+| `null` / empty / invalid name (`..`, `.`, path chars), or `Rename` with a `/` or `\` separator | `ArgumentException` |
+| Access denied by the backend (all drivers, including Local) | `UnauthorizedAccessException` |
+| OCI signed-upload URL requested with header-binding options (`ContentType` / `CacheControl` / `Metadata`) | `NotSupportedException` |
 | Stream re-open on OCI while another is live | `InvalidOperationException` |
 
 ### Tiny example
@@ -565,7 +568,7 @@ Atomic rename paths (same-bucket OCI `RenameObject`, FTP `RNFR/RNTO`, Local `Mov
 
 Thrown when an operation refuses to overwrite an entry that already exists at the destination:
 
-- `CopyTo` / `MoveTo` (sync and async) called with `overwrite: false`.
+- `CopyTo` / `MoveTo` (sync and async) onto an existing entry — `overwrite` defaults to `false`; pass `overwrite: true` to clobber/merge instead.
 - `Rename` onto a name already taken — rename never overwrites, on any driver.
 
 The source is left untouched; no bytes are written.
@@ -578,7 +581,7 @@ public sealed class FileAlreadyExistsException : FileHubException
 ```
 
 - `FileAlreadyExistsException : FileHubException : IOException` — generic I/O handlers catch it.
-- On object-storage (S3, OCI) and FTP same-backend fast paths the check is a best-effort `Exists` probe before the overwrite-by-default server op — **not** atomic against a concurrent writer.
+- On object-storage (S3, OCI) and FTP same-backend fast paths the check is a best-effort `Exists` probe before the server op — **not** atomic against a concurrent writer.
 
 ```csharp
 try

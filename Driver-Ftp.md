@@ -101,11 +101,18 @@ Write through this driver updates the cached length as bytes stream, so the comm
 
 ## MoveTo semantics
 
-`file.MoveTo(dir, name)` / `dir.MoveTo(parent, name)` uses the FTP `RNFR/RNTO` command when source and destination share the same connection — fast, atomic on most servers. Across two hubs (different connections / servers) the driver falls back to stream copy + delete. Cross-driver moves (e.g. FTP → Local) always use stream copy.
+`file.MoveTo(dir, name)` / `dir.MoveTo(parent, name)` uses the FTP `RNFR/RNTO` command when source and destination share the same connection — fast, atomic on most servers. The native `RNFR/RNTO` rename fast path is only taken when the destination does **not** exist; against an existing destination it throws `FileAlreadyExistsException` unless `overwrite: true` (which merges via copy + delete for a directory). Across two hubs (different connections / servers) the driver falls back to stream copy + delete. Cross-driver moves (e.g. FTP → Local) always use stream copy.
 
 FTP has no server-side copy. `CopyTo` between different connections streams bytes through directly. On the **same connection** — which supports only one data transfer at a time — the copy spills through a temporary file on local disk and runs sequentially (download fully, close the channel, then upload); both legs stream in chunks, so memory usage is constant regardless of file size.
 
-**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true`. Pass `overwrite: false` to fail instead of replacing the destination: the driver checks first and throws `FileAlreadyExistsException` (many servers reject `RNTO` onto an existing path anyway, but the explicit check makes the failure a clear library exception). Best-effort — not atomic against a concurrent writer. `Rename` never overwrites — it always throws `FileAlreadyExistsException` on a taken name.
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: false`: the driver checks first and throws `FileAlreadyExistsException` when the destination exists, leaving the source intact (many servers reject `RNTO` onto an existing path anyway, but the explicit check makes the failure a clear library exception). A file never overwrites a directory. Pass `overwrite: true` to replace the destination. Best-effort — not atomic against a concurrent writer. `Rename` is leaf-only (a `newName` with `/` or `\` throws `ArgumentException`) and never overwrites — it always throws `FileAlreadyExistsException` on a taken name.
+
+## Delete semantics
+
+The FTP driver follows the same delete contract as every other backend — it is no longer the non-recursive, throw-on-missing outlier it once was:
+
+- **Idempotent-silent.** `file.Delete()` and `dir.Delete(name)` on a missing target succeed silently. FTP previously threw `FileNotFoundException` on a missing object; it no longer does.
+- **Recursive defaults to `false`.** `Delete()` / `Delete(name)` refuse to remove a non-empty directory — that throws `DirectoryNotEmptyException`. Pass `recursive: true` to delete the subtree.
 
 ## Streams
 

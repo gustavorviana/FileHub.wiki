@@ -41,7 +41,11 @@ hub.Root.OpenFile("big.bin").CopyTo(dstDir, "big.bin", progress);
 
 ## Overwrite
 
-`CopyTo` / `MoveTo` default to `overwrite: true`. Pass `overwrite: false` to throw `FileAlreadyExistsException` instead of replacing an existing destination — the source stays intact, nothing is written. `Rename` never overwrites: renaming onto a name already taken (file **or** directory) throws `FileAlreadyExistsException`, and any raw `System.IO.IOException` from `File.Move` / `Directory.Move` is wrapped so no BCL exception leaks to callers.
+`CopyTo` / `MoveTo` default to `overwrite: false`: an existing destination throws `FileAlreadyExistsException` and the source stays intact, nothing is written. A file never overwrites a directory. Pass `overwrite: true` to replace an existing destination. A file `CopyTo` / `MoveTo` onto an existing destination is refused unless `overwrite: true`.
+
+For a **directory** `MoveTo(dir, name, overwrite: false)` the atomic `Directory.Move` fast path is only taken when the destination does **not** exist. An existing destination throws `FileAlreadyExistsException`; pass `overwrite: true` to merge into it (copy + delete) instead of the atomic move.
+
+`Rename` never overwrites: renaming onto a name already taken (file **or** directory) throws `FileAlreadyExistsException`, and any raw `System.IO.IOException` from `File.Move` / `Directory.Move` is wrapped so no BCL exception leaks to callers.
 
 ## Interface
 
@@ -65,6 +69,14 @@ if (!reference.Exists())
 ```
 
 The file isn't created on disk until you write to it (`SetText`, `SetBytes`, `GetWriteStream`). Raw disk paths are deliberately not accepted — the reference always carries the hub's sandbox root.
+
+## Access denied
+
+An OS access-denied error surfaces as `UnauthorizedAccessException`, propagated as-is — the Local driver no longer wraps it in `FileHubException`. This matches every other backend.
+
+## Rename
+
+`Rename(newName)` is leaf-only: a `newName` containing `/` or `\` throws `ArgumentException`. Use `MoveTo` to relocate an entry into a different directory.
 
 ## Sandbox
 

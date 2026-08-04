@@ -44,12 +44,16 @@ public class MyDirectory : FileDirectory
     {
         ThrowIfReadOnly();
         ValidateName(name);
+        // Single-arg CreateFile refuses an existing target: probe and throw
+        // FileAlreadyExistsException. The overwrite overload is what clobbers.
+        if (await FileExistsAsync(name, ct).ConfigureAwait(false))
+            throw new FileAlreadyExistsException(CombineChildPath(name));
         await /* backend call */;
         return new MyFile(this, name);
     }
 
     // + TryOpenFileAsync, CreateDirectoryAsync, TryOpenDirectoryAsync,
-    //   DeleteAsync(), DeleteAsync(name), GetFiles, GetDirectories
+    //   DeleteAsync(recursive), DeleteAsync(name, recursive), GetFiles, GetDirectories
     //
     // Async is the source of truth: those are the abstract members. The base
     // class provides every sync sibling (CreateFile, FileExists, Delete, ...)
@@ -87,7 +91,7 @@ public class MyFile : FileEntry
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
 6. **Implement `FileExistsAsync` and `DirectoryExistsAsync` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
-7. **Honour `overwrite` if you override the copy/move fast path.** `FileEntry.CopyTo`/`MoveTo` take `bool overwrite = true`; the base guards it via `FileDirectory.Exists`/`ExistsAsync` and throws `FileAlreadyExistsException`. If you override for a native same-backend path (server-side copy/rename), re-check `overwrite: false` with an `Exists` probe before the server op — it overwrites by default. Likewise **`Rename` must never overwrite**: probe first and throw `FileAlreadyExistsException` on a taken name.
+7. **Honour `overwrite` if you override the copy/move fast path.** `FileEntry.CopyTo`/`MoveTo` take `bool overwrite = false`; the base guards it via `FileDirectory.Exists`/`ExistsAsync` and throws `FileAlreadyExistsException` on an existing destination unless `overwrite: true`. If you override for a native same-backend path (server-side copy/rename), re-check the destination with an `Exists` probe before the server op when `overwrite` is `false` — don't let the backend clobber silently. Likewise **`Rename` must never overwrite**: probe first and throw `FileAlreadyExistsException` on a taken name.
 8. **Optionally override `ExistsAsync(string name)` / `CombineChildPath`.** The base `ExistsAsync(name)` does a file-then-directory probe; if one backend request can answer "is anything at this name?" (e.g. a single LIST on object storage), override it. Override `CombineChildPath` when child paths don't use the driver-neutral `/` separator (the Local driver joins with the OS-native separator).
 
 ## Async first

@@ -101,13 +101,13 @@ foreach (var f in hub.Root.GetFiles("*.log"))
 
 var file = hub.Root.OpenFile("report.pdf");
 
-file.Rename("report-final.pdf");
-file.MoveTo(hub.Root.CreateDirectory("archive"), "report-final.pdf");
-file.CopyTo("report-final.copy.pdf");
-file.Delete();
+file.Rename("report-final.pdf");                                        // leaf name only — no '/' or '\'
+file.MoveTo(hub.Root.CreateDirectory("archive"), "report-final.pdf");   // throws if the target name is taken
+file.CopyTo("report-final.copy.pdf");                                   // throws if the copy name is taken
+file.Delete();                                                         // idempotent — no-op if already gone
 
 hub.Root.DeleteIfExists("maybe.txt");
-hub.Root.OpenDirectory("old").Delete();  // recursive
+hub.Root.OpenDirectory("old").Delete(recursive: true);  // non-empty dir needs recursive: true
 ```
 
 Pagination options and caveats: [Usage → Pagination](Usage#pagination).

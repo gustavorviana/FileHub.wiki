@@ -192,7 +192,8 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 | `OpenDirectory(name)` / strict | 1 LIST(limit=1) |
 | `TryOpenFile(name)` / `TryOpenFileAsync(name)` | 1 HEAD |
 | `TryOpenDirectory(name)` / `TryOpenDirectoryAsync(name)` | 1 LIST(limit=1) |
-| `CreateFile(name)` | 1 PUT (empty) |
+| `CreateFile(name)` | 1 HEAD + 1 PUT (empty); refuses existing → `FileAlreadyExistsException` |
+| `CreateFile(name, overwrite: true)` | 1 PUT (empty); clobbers |
 | `CreateFile("a/b/c.txt")` | 1 PUT (no markers) |
 | `CreateDirectory(name)` | 1 PUT (marker) |
 | `FileExists(name)` | 1 HEAD |
@@ -241,6 +242,23 @@ if (file is IUrlAccessible url)
 - `GetPublicUrl()` returns the virtual-hosted-style URL `https://<bucket>.s3.<region>.amazonaws.com/<key>`. Throws `InvalidOperationException` on private buckets.
 - `GetSignedUrl(TimeSpan)` returns a pre-signed GET URL via AWS SigV4.
 
+### Signed upload URLs — `ISignedUploadable`
+
+`AmazonS3Directory` implements `ISignedUploadable`. `GetSignedUploadUrl(name, expiresIn, options?)` / `GetSignedUploadUrlAsync(...)` mint a pre-signed `PUT` URL a remote client can upload straight to — the backend never touches the bytes. The target key does not need to exist beforehand; the first `PUT` creates it (an existing key is overwritten).
+
+```csharp
+var dir = hub.Root.OpenDirectory("uploads");
+if (dir is ISignedUploadable up)
+{
+    var url = await up.GetSignedUploadUrlAsync("user-123/avatar.png", TimeSpan.FromMinutes(15),
+        new FileWriteOptions { ContentType = "image/png" }, ct);
+    // Client PUTs bytes to `url` — and MUST send Content-Type: image/png.
+}
+```
+
+- When `options` are supplied, S3 **binds** them (`Content-Type` / `Cache-Control` / user-metadata) into the pre-signed URL signature. The client's `PUT` **must** send matching headers, otherwise S3 rejects the request with a signature mismatch. Omit `options` for an unconstrained upload URL.
+- This is a cross-provider difference: OCI cannot bind headers to a PAR and instead **throws** `NotSupportedException` when header-binding options are passed. See the [Security](Security#signed-upload-urls) page.
+
 ## Metadata refresh
 
 `AmazonS3File` and `AmazonS3Directory` implement [`IRefreshable`](API#irefreshable). `AmazonS3File` additionally implements [`ILazyLoad`](API#ilazyload) so callers can detect handles whose state was never populated from the bucket (lazy stubs from `OpenFile(..., createIfNotExists: true)` and entries returned by `GetFiles` — LIST doesn't return per-object metadata). Property getters (`Length`, `CreationTimeUtc`, `LastWriteTimeUtc`) return cached values and never do hidden I/O — call `Refresh()` / `RefreshAsync()` explicitly to re-sync. Writes update the cached length/timestamp client-side so the common `SetBytes → file.Length` flow works without a refresh.
@@ -263,15 +281,15 @@ S3 has **no atomic rename primitive**. Every name-changing operation in this dri
 
 | Operation | S3 calls | Metadata on destination |
 |---|---|---|
-| `CreateFile(name)` | 1 × `PutObject` (empty body, no metadata headers) | Destination created with bucket defaults (no SC, no SSE, no Content-Type, no user-metadata). |
+| `CreateFile(name)` | 1 × `HEAD` (existence guard) + 1 × `PutObject` (empty body, no metadata headers) | Refuses an existing key — throws `FileAlreadyExistsException` if `prefix/name` already exists. Use `CreateFile(name, overwrite: true)` to clobber. Destination created with bucket defaults (no SC, no SSE, no Content-Type, no user-metadata). |
 | `SetBytes(bytes)` / `SetText(...)` / `GetWriteStream()` (no options) | 1 × `PutObject` (on stream dispose / method return) | No metadata headers — bucket defaults apply. |
 | `SetBytes(bytes, options)` / `SetText(..., options)` / `GetWriteStream(options)` | 1 × `PutObject` (on stream dispose / method return) | Values from [`S3WriteOptions`](#metadata) applied as `PutObject` headers (`Content-Type`, `Cache-Control`, `x-amz-storage-class`, `x-amz-server-side-encryption`, `x-amz-meta-*`). Unset fields fall back to bucket defaults. |
 | `Rename("new.txt")` | 1 × `HEAD` (existence guard) + 1 × `CopyObject` (same bucket, default `COPY`) + 1 × `DeleteObject` (old key) | Never overwrites — throws `FileAlreadyExistsException` if the new key exists (`CopyObject` would otherwise clobber it). Destination **inherits source metadata** (Content-Type, Cache-Control, SC, SSE, user-metadata) via `CopyObject` default `COPY`. |
-| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `CopyObject` (default `COPY`) issued by the **destination client** (+ 1 × `HEAD` when `overwrite: false`) | Destination **inherits source metadata**. With `overwrite: false` a HEAD guards the destination first (throws `FileAlreadyExistsException` if present) — best-effort, not atomic. The destination file returned carries the source's known `Length` but an empty metadata snapshot — call `Refresh()` / `GetMetadata()` on it if you need its state. |
+| `CopyTo(dir, name)` — same credentials, any bucket/region | 1 × `HEAD` (existence guard, default) + 1 × `CopyObject` (default `COPY`) issued by the **destination client** | Destination **inherits source metadata**. `overwrite` defaults to `false`: a HEAD guards the destination first (throws `FileAlreadyExistsException` if present) — best-effort, not atomic. Pass `overwrite: true` to skip the guard and clobber. The destination file returned carries the source's known `Length` but an empty metadata snapshot — call `Refresh()` / `GetMetadata()` on it if you need its state. |
 | `CopyTo(dir, name)` — **different credentials** | Base fallback: 1 × `GetObject` + 1 × `PutObject` on destination (stream copy through client) | Destination created via `CreateFile` + `PutObject` with no metadata headers → bucket defaults. Source metadata is **not** forwarded. |
 | `MoveTo(dir, name)` — same credentials | Same as `CopyTo` + 1 × `DeleteObject` on source | Same as CopyTo. |
 | `MoveTo(dir, name)` — different credentials | Base fallback: stream copy + `DeleteObject` | Same as cross-credential CopyTo + delete. |
-| `Delete()` | 1 × `DeleteObject` | N/A — `Length` resets to -1. |
+| `Delete()` | 1 × `DeleteObject` | N/A — `Length` resets to -1. Idempotent-silent: deleting a key that is already gone is a no-op, not an error. |
 
 There is no `MetadataDirective = REPLACE` path: every `CopyObject` this driver issues uses the default `COPY`, so copies/renames/moves always inherit the source's metadata. Metadata is set only at write time via [`S3WriteOptions`](#metadata).
 
@@ -294,7 +312,7 @@ var bytes = file.ReadAllBytes();
 file.SetBytes(bytes, new S3WriteOptions { StorageClass = "GLACIER" });
 ```
 
-**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true` — S3 `PutObject`/`CopyObject` replace an existing key with no ceremony. Pass `overwrite: false` to guard the destination with a HEAD first; if the key exists the call throws `FileAlreadyExistsException` and the source is untouched. The guard is best-effort — a concurrent writer between the HEAD and the copy can still be clobbered. `Rename` always guards (never overwrites).
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: false` — a HEAD guards the destination first; if the key exists the call throws `FileAlreadyExistsException` and the source is untouched. Pass `overwrite: true` to skip the guard and let S3 `PutObject`/`CopyObject` replace an existing key with no ceremony. The guard is best-effort — a concurrent writer between the HEAD and the copy can still be clobbered. `Rename` always guards (never overwrites).
 
 **Atomicity.** None of the copy+delete paths are atomic. Between the copy and the delete the object exists at both keys; a crash in that window leaves the source behind. Readers should treat the new key as the source of truth once the call returns.
 
@@ -310,11 +328,13 @@ Directories are just a prefix (see [bucket → filesystem mapping](#bucket--file
 | `dir.MoveTo(parent, "name")` — different credentials | Recursive: for each child → base fallback stream copy. Then source deleted. | No metadata forwarded — all destinations created with bucket defaults. |
 | `dir.CopyTo(parent, "name")` | N × `CopyObject` (same-credentials) or recursive stream copy (cross-credentials). | Same as MoveTo (per-object inherit for same-credentials; defaults for cross-credentials). |
 | `dir.Delete()` | List all objects under prefix + N × `DeleteObject`. | N/A. |
-| `dir.Delete(name)` | 1 × `DeleteObject` (if file) or recursive delete (if directory). | N/A. |
+| `dir.Delete(name)` | 1 × `DeleteObject` (if file) or recursive delete (if directory). | N/A. Idempotent-silent on a missing target; a non-empty child directory throws `DirectoryNotEmptyException` unless `recursive: true`. |
 
 Directory-level operations forward each child via `CopyObject` default `COPY`, so children inherit their own source metadata. If you need to set new metadata across many objects, iterate and rewrite each with [`S3WriteOptions`](#metadata).
 
 A directory move with N files costs **N × `CopyObject` + N × `DeleteObject` + 1 × `DeleteObject`** (marker). Plan accordingly for large trees.
+
+**Overwrite (directories).** `dir.CopyTo` / `dir.MoveTo` also default to `overwrite: false` — if the destination prefix already exists the call throws `FileAlreadyExistsException` before any copy runs and the source is untouched. Pass `overwrite: true` to merge into the existing destination (per-object server-side copy + delete). `dir.Rename` always guards (never overwrites).
 
 ### Recursive delete cost — avoid for large prefixes
 

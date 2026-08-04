@@ -183,7 +183,8 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 | `OpenDirectory(name)` / strict | 1 LIST(limit=1) |
 | `TryOpenFile(name)` / `TryOpenFileAsync(name)` | 1 HEAD |
 | `TryOpenDirectory(name)` / `TryOpenDirectoryAsync(name)` | 1 LIST(limit=1) |
-| `CreateFile(name)` | 1 PUT (empty) |
+| `CreateFile(name)` | 1 HEAD + 1 PUT (empty); refuses existing → `FileAlreadyExistsException` |
+| `CreateFile(name, overwrite: true)` | 1 PUT (empty); clobbers |
 | `CreateFile("a/b/c.txt")` | 1 PUT (no markers) |
 | `CreateDirectory(name)` | 1 PUT (marker) |
 | `FileExists(name)` | 1 HEAD |
@@ -191,6 +192,8 @@ costs exactly **1 `PutObject`** end-to-end, regardless of nesting depth.
 | `GetFiles()` | LIST pages only; entries unloaded (`IsLoaded = false`) |
 | Stub `Exists()` hit | 1 HEAD; flips `IsLoaded = true` |
 | Stub `SetBytes` / write | 1 PUT |
+
+Single-arg `CreateFile(name)` refuses an existing target: it HEADs first and throws `FileAlreadyExistsException` if the object already exists — it no longer PUTs an empty body over it. Use `CreateFile(name, overwrite: true)` to clobber.
 
 ## Nested directory paths
 
@@ -238,6 +241,22 @@ if (file is IUrlAccessible url)
 - `IsPublic` is derived from the bucket's `PublicAccessType`.
 - `GetPublicUrl()` throws `InvalidOperationException` on private buckets.
 - `GetSignedUrl(TimeSpan)` creates a pre-authenticated request (PAR) and returns the full URL.
+
+### Signed upload URLs — `ISignedUploadable`
+
+`OracleObjectStorageDirectory` implements `ISignedUploadable`. `GetSignedUploadUrl(name, expiresIn, options?)` / `GetSignedUploadUrlAsync(...)` mint a pre-authenticated `PUT` URL (a PAR) that a remote client can upload straight to — the backend never touches the bytes. The target object does not need to exist beforehand; the first `PUT` creates it (an existing object is overwritten).
+
+```csharp
+var dir = hub.Root.OpenDirectory("uploads");
+if (dir is ISignedUploadable up)
+{
+    // No options — plain upload URL.
+    var url = await up.GetSignedUploadUrlAsync("user-123/avatar.png", TimeSpan.FromMinutes(15), ct: ct);
+    // Client PUTs bytes to `url`.
+}
+```
+
+> ⚠️ **Cross-provider divergence (security-relevant).** OCI pre-authenticated requests **cannot** bind request headers to the URL the way an S3 pre-signed URL binds `Content-Type` / `Cache-Control` / user-metadata into its SigV4 signature. So when header-binding options (`ContentType`, `CacheControl`, or `Metadata`) are passed, this driver **throws `NotSupportedException`** rather than silently returning an *unconstrained* URL the caller would wrongly believe is header-constrained. Passing no options (or empty options) returns a normal upload URL. If you need to enforce those headers, do it server-side after the upload completes. See the [Security](Security#signed-upload-urls) page.
 
 ## Metadata
 
@@ -294,7 +313,9 @@ srcDir.OpenFile("report.pdf").MoveTo(dstDir, "report.pdf");
 hubA.Root.OpenFile("report.pdf").MoveTo(hubB.Root, "report.pdf");
 ```
 
-**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: true` — `RenameObject` / `CopyObject` replace an existing destination object silently. Pass `overwrite: false` to guard with a HEAD first; if the object exists the call throws `FileAlreadyExistsException` and leaves the source untouched (best-effort, not atomic against a concurrent writer). `Rename` always guards — it never overwrites an existing name.
+**Overwrite.** `CopyTo` / `MoveTo` default to `overwrite: false` — a HEAD guards the destination first; if the object exists the call throws `FileAlreadyExistsException` and leaves the source untouched (best-effort, not atomic against a concurrent writer). Pass `overwrite: true` to skip the guard and let `RenameObject` / `CopyObject` replace an existing destination object silently. `Rename` always guards — it never overwrites an existing name.
+
+The same rule applies at the directory level: `dir.CopyTo` / `dir.MoveTo` also default to `overwrite: false` and throw `FileAlreadyExistsException` when the destination prefix already exists. Pass `overwrite: true` to merge into it (per-object server-side copy + delete). `dir.Rename` always guards.
 
 ### Partial move failures
 
@@ -322,6 +343,10 @@ A `FileNotFoundException` on the delete step is **not** treated as a partial mov
 The atomic rename path (same bucket/namespace) cannot leave a partial state: either the rename succeeds or nothing changes.
 
 ## Deleting
+
+### Idempotent-silent on a missing target
+
+`file.Delete()` and `dir.Delete(name)` are idempotent: deleting an object (or named child) that is already gone is a **no-op**, not an error. This driver previously surfaced OCI's 404 on a missing object as `FileNotFoundException` — it no longer does, matching every other backend. A non-empty child directory still throws `DirectoryNotEmptyException` unless you pass `recursive: true`.
 
 ### Recursive delete cost — avoid for large prefixes
 

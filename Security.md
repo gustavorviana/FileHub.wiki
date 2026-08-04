@@ -92,6 +92,22 @@ void RunInspector(FileDirectory input) { /* plugin logic */ }
 RunInspector(hub.Root.OpenDirectory("incoming").AsReadOnly());
 ```
 
+## Signed upload URLs
+
+Object-storage drivers (S3, OCI) implement `ISignedUploadable`: a directory can mint a time-limited pre-signed `PUT` URL that a remote client uploads straight to, without the backend ever touching the bytes. The two providers differ in a **security-relevant** way when you pass `FileWriteOptions` (`ContentType` / `CacheControl` / `Metadata`):
+
+| Provider | Options passed | Behavior |
+|---|---|---|
+| **S3** | header-binding options | The options are **baked into the pre-signed URL signature**. The client's `PUT` **must** send matching `Content-Type` / `Cache-Control` / user-metadata headers, or S3 rejects it with a signature mismatch. This lets the backend constrain what the client is allowed to upload. |
+| **OCI** | header-binding options | A pre-authenticated request (PAR) **cannot** bind request headers. The driver **throws `NotSupportedException`** rather than hand back an *unconstrained* URL the caller would wrongly believe is header-constrained. |
+| **OCI** | no options / empty options | Returns a normal upload URL. |
+
+The takeaway: do not assume header constraints carry across providers. On OCI, enforce required headers server-side after the upload completes. See [Amazon S3](Driver-Amazon-S3#signed-upload-urls--isigneduploadable) and [Oracle Object Storage](Driver-Oracle-Object-Storage#signed-upload-urls--isigneduploadable).
+
+## Access-denied surfaces uniformly
+
+A 401 / 403 from a backend surfaces as `UnauthorizedAccessException` on every driver — S3 and OCI included, and the Local driver propagates the host OS's `UnauthorizedAccessException` unwrapped. Callers can catch that one type regardless of backend to detect a permissions failure.
+
 ## For driver authors
 
 - First statement of every write: `ThrowIfReadOnly()`.

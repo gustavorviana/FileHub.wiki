@@ -103,7 +103,7 @@ var meta = f.GetMetadata();
 - Everything lives in process memory; nothing persists. Two hubs are independent.
 - `Delete()` clears collections and disposes the backing object — callers holding the old reference will see `Exists()` return `false`.
 - `Rename` on a directory disposes the old instance and returns a new one. Keep the returned reference.
-- `Rename` never overwrites — a name already taken (file or directory) throws `FileAlreadyExistsException`. `CopyTo` / `MoveTo` accept `overwrite` (default `true`); `overwrite: false` throws `FileAlreadyExistsException` when the destination exists, leaving the source intact.
+- `Rename` is leaf-only — a `newName` containing `/` or `\` throws `ArgumentException`; use `MoveTo` to relocate. `Rename` never overwrites — a name already taken (file or directory) throws `FileAlreadyExistsException`. `CopyTo` / `MoveTo` accept `overwrite` (default `false`): an existing destination throws `FileAlreadyExistsException`, leaving the source intact; pass `overwrite: true` to replace it. Directory `MoveTo(dir, name, overwrite: true)` merges into an existing destination.
 
 ## Does not implement
 
