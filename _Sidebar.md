@@ -3,6 +3,7 @@
 **Start**
 - [Quick Start](Quick-Start)
 - [API reference](API)
+- [Migrating to 2.0](Migrating-to-2.0)
 
 **Drivers**
 - [Local](Driver-Local)

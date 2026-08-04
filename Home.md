@@ -11,6 +11,7 @@ hub.Root.CreateFile("hello.txt").SetText("hi");
 
 - **[Quick Start](Quick-Start)** — install and basic usage in 5 minutes.
 - **[API reference](API)** — every type and method in one page.
+- **[Migrating to 2.0](Migrating-to-2.0)** — breaking changes from 1.x and how to update.
 
 ## Drivers
 
