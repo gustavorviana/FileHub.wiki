@@ -90,7 +90,7 @@ public class UploadsController(INamedFileHubs hubs)
 ```
 
 - `GetByName(name)` → `IFileHub` or `null` (never throws; case-insensitive).
-- `GetRootByName(name)` → the root `FileDirectory` or `null`.
+- `GetRootByName(name)` → the root `DirectoryEntry` or `null`.
 
 ### Startup-time configuration
 

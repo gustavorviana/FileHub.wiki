@@ -3,7 +3,7 @@
 All types live in the `FileHub` namespace. Each driver ships a marker interface (e.g. `ILocalFileHub`) that inherits from `IFileHub`.
 
 - [IFileHub](#ifilehub)
-- [FileDirectory](#filedirectory)
+- [DirectoryEntry](#filedirectory)
 - [FileEntry](#fileentry)
 - [FileSystemEntry](#filesystementry) (common base)
 - [IUrlAccessible](#iurlaccessible)
@@ -21,7 +21,7 @@ All types live in the `FileHub` namespace. Each driver ships a marker interface 
 ```csharp
 public interface IFileHub
 {
-    FileDirectory Root { get; }
+    DirectoryEntry Root { get; }
 }
 ```
 
@@ -37,12 +37,12 @@ Entry point. `Root` is the sandbox; everything else is reached from it. Per-driv
 
 Use a marker when a consumer must bind to a specific backend; use `IFileHub` when it's backend-agnostic.
 
-## FileDirectory
+## DirectoryEntry
 
 ```csharp
-public abstract class FileDirectory : FileSystemEntry
+public abstract class DirectoryEntry : FileSystemEntry
 {
-    public abstract FileDirectory Parent { get; }
+    public abstract DirectoryEntry Parent { get; }
 }
 ```
 
@@ -64,7 +64,7 @@ public abstract class FileDirectory : FileSystemEntry
 | `CreateDirectory(name)` | `CreateDirectoryAsync(name, ct)` | Accepts nested paths and a trailing `/` or `\`. |
 | `OpenDirectory(name)` | `OpenDirectoryAsync(name, ct)` | Throws `DirectoryNotFoundException` if missing. Accepts nested paths and a trailing separator. |
 | `OpenDirectory(name, createIfNotExists)` | `OpenDirectoryAsync(name, createIfNotExists, ct)` | Open-or-create. `createIfNotExists: true` creates the leaf **and** any missing ancestor directories; `false` throws `DirectoryNotFoundException`. Accepts nested paths and a trailing separator. |
-| `TryOpenDirectory(name, out FileDirectory)` | `TryOpenDirectoryAsync(name, ct)` → `(FileDirectory, bool)` | Non-throwing. Accepts nested paths and a trailing separator. Async returns a tuple. |
+| `TryOpenDirectory(name, out DirectoryEntry)` | `TryOpenDirectoryAsync(name, ct)` → `(DirectoryEntry, bool)` | Non-throwing. Accepts nested paths and a trailing separator. Async returns a tuple. |
 | `GetDirectories(pattern)` | `GetDirectoriesAsync(pattern, ct)` | |
 
 ### Common
@@ -140,7 +140,7 @@ public abstract class FileEntry : FileSystemEntry
 {
     public          string Extension { get; }
     public abstract long   Length    { get; }
-    public abstract FileDirectory Parent { get; }
+    public abstract DirectoryEntry Parent { get; }
 }
 ```
 
@@ -243,7 +243,7 @@ await file.CopyToAsync(otherHub.Root, "report.pdf", ct);  // works across any tw
 
 ## FileSystemEntry
 
-Shared base for `FileEntry` and `FileDirectory`.
+Shared base for `FileEntry` and `DirectoryEntry`.
 
 ```csharp
 public abstract class FileSystemEntry : IDisposable
@@ -305,7 +305,7 @@ return PhysicalFile(file.Path, "application/octet-stream");
 
 ## IRefreshable
 
-Optional interface implemented by `FileEntry` / `FileDirectory` whose metadata is cached and must be re-fetched explicitly. Exists so property getters can stay cheap and non-blocking — hidden async-over-sync inside a getter risks deadlock under UI / ASP.NET (classic) `SynchronizationContext`s.
+Optional interface implemented by `FileEntry` / `DirectoryEntry` whose metadata is cached and must be re-fetched explicitly. Exists so property getters can stay cheap and non-blocking — hidden async-over-sync inside a getter risks deadlock under UI / ASP.NET (classic) `SynchronizationContext`s.
 
 ```csharp
 public interface IRefreshable

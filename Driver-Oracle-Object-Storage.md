@@ -70,7 +70,7 @@ var hub = await OracleObjectStorageFileHub.CreateAsync(new OciHubOptions
 });
 ```
 
-> The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(OciHubOptions.FromX(...))`.
+> The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(OciHubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
 
 ## Interface
 
@@ -104,7 +104,7 @@ hub.Root.DirectoryExists("foo");   // 1 LIST(prefix/foo/, limit=1)
 - `DirectoryExists(name)` — single `ListObjects(prefix/name/, limit=1)`. Covers both marker-backed and implicit prefixes (no marker, but child keys exist) in one call.
 - `dir.Exists()` and `TryOpenDirectory(name)` use the same single-LIST probe.
 
-Callers that want either should call both — see [API → FileDirectory](API#filedirectory).
+Callers that want either should call both — see [API → DirectoryEntry](API#filedirectory).
 
 ## Lazy stubs (zero-call open-or-create)
 

@@ -4,7 +4,7 @@ Two guarantees ship with every hub: path sandboxing and a runtime read-only wrap
 
 ## Sandbox
 
-Every `FileDirectory` carries a `RootPath` set by the hub. The driver rejects any operation whose resolved path falls outside that root.
+Every `DirectoryEntry` carries a `RootPath` set by the hub. The driver rejects any operation whose resolved path falls outside that root.
 
 ```csharp
 var hub = new LocalFileHub(@"C:\data");
@@ -58,7 +58,7 @@ ro.OpenFile("settings.json").SetText("x");   // FileHubException
 
 ### What writes throw
 
-| On a read-only `FileEntry` | On a read-only `FileDirectory` |
+| On a read-only `FileEntry` | On a read-only `DirectoryEntry` |
 |---|---|
 | `GetWriteStream`, `SetText`, `SetBytes` | `CreateFile`, `CreateDirectory` |
 | `Delete`, `Rename`, `MoveTo` | `Delete`, `Delete(name)`, `DeleteIfExists` |
@@ -88,7 +88,7 @@ ro.GetFiles().First();         // read-only
 - Enforce "pure read" semantics during an inspection pass.
 
 ```csharp
-void RunInspector(FileDirectory input) { /* plugin logic */ }
+void RunInspector(DirectoryEntry input) { /* plugin logic */ }
 RunInspector(hub.Root.OpenDirectory("incoming").AsReadOnly());
 ```
 

@@ -70,7 +70,7 @@ var hub = await AmazonS3FileHub.CreateAsync(new S3HubOptions
 });
 ```
 
-> The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — are kept for source compatibility but marked `[Obsolete]` and will be removed in v1. Migrate to `Create(S3HubOptions.FromX(...))`.
+> The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(S3HubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
 
 ## Interface
 
@@ -109,7 +109,7 @@ hub.Root.DirectoryExists("foo");   // 1 LIST(prefix/foo/, limit=1) — covers ex
 - `DirectoryExists(name)` — single `LIST prefix/name/ limit=1`. Covers both marker-backed and implicit prefixes in one call; no HEAD-first probe.
 - `dir.Exists()` and `TryOpenDirectory(name)` use the same single-LIST probe.
 
-Callers that legitimately want either ("anything called `foo` here?") should call both — see [API → FileDirectory](API#filedirectory).
+Callers that legitimately want either ("anything called `foo` here?") should call both — see [API → DirectoryEntry](API#filedirectory).
 
 `IsPublic` / `GetBucketAsync` is probed once via `GetBucketPolicyStatus` and memoized per hub, so URL-related calls don't repeat round-trips per file.
 

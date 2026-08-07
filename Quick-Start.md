@@ -44,7 +44,7 @@ var hub = new LocalFileHub(@"C:\data");
 // hub.Root is the sandbox. Nothing outside C:\data is reachable.
 ```
 
-`Root` is a [`FileDirectory`](API#filedirectory) — everything else is reached from here.
+`Root` is a [`DirectoryEntry`](API#filedirectory) — everything else is reached from here.
 
 ## Files
 
@@ -140,14 +140,14 @@ ro.CreateFile("new.txt");                    // FileHubException
 
 ## Swap drivers
 
-Consumer code depends on `IFileHub` / `FileDirectory` — the driver is a constructor detail:
+Consumer code depends on `IFileHub` / `DirectoryEntry` — the driver is a constructor detail:
 
 ```csharp
 IFileHub hub = isTest
     ? new MemoryFileHub()
     : new LocalFileHub(@"C:\data");
 
-void WriteReport(FileDirectory dir, string body)
+void WriteReport(DirectoryEntry dir, string body)
     => dir.CreateFile("report.txt").SetText(body);
 
 WriteReport(hub.Root, "hello");

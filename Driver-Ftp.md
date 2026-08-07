@@ -118,7 +118,8 @@ The FTP driver follows the same delete contract as every other backend — it is
 
 - `GetReadStream*` streams the `RETR` data channel directly — no full buffering.
 - `GetWriteStream*` streams into `STOR`; the byte count is tracked and cached on the file when the stream is disposed.
-- Seeking is not supported on either direction — FTP data channels are sequential.
+- Seeking is not supported on either direction — FTP data channels are sequential. `CanSeek` is `false`, and both the getter and setter of `Position` throw `NotSupportedException`.
+- On a write stream `Length` reports the bytes written so far (it does not throw); on a read stream it reports the file's cached length.
 - Only **one** stream open per file at a time — a second concurrent open throws `InvalidOperationException`.
 
 ## FTPS (not in scope)

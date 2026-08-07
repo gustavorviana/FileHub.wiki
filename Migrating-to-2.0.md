@@ -107,6 +107,36 @@ the caller believed was header-constrained but was not. Amazon S3 still binds
 these options into the signature. Passing no options (or an empty
 `FileWriteOptions`) works on both.
 
+### Empty / whitespace names are rejected
+
+Entry names are validated the way `System.IO` validates a path segment: a
+`null` name throws `ArgumentNullException`, and an empty **or all-whitespace**
+name (`""`, `"   "`) throws `ArgumentException`. In 1.x only `null`/empty was
+caught, so a whitespace-only name created a real but unusable entry. This
+applies to every name-taking API (`CreateFile`, `CreateDirectory`, `OpenFile`,
+`Rename`, `MoveTo`/`CopyTo` destination names, …) on every backend.
+
+### Read streams allow seeking past the end
+
+Seeking a read stream past its length now mirrors `FileStream`: `Position` may
+exceed `Length`, and a read that starts at or after the end simply returns `0`.
+The S3 and OCI drivers previously threw `IOException("Seek past end of
+stream")`. Code that relied on that throw must change; a legal seek-then-read
+that expected 0 bytes now works uniformly across all drivers.
+
+### Stream contract fixes on write / FTP streams
+
+The returned streams now honor the BCL `Stream` contract more closely:
+
+- **Flush after `Dispose` throws `ObjectDisposedException`.** The S3/OCI write
+  and multipart streams previously ignored a flush on a disposed stream.
+- **FTP `Position` getter throws.** FTP data channels are not seekable
+  (`CanSeek == false`), so both the getter and setter of `Position` throw
+  `NotSupportedException`; the getter previously leaked the inner position.
+- **FTP write-stream `Length` returns bytes written** instead of throwing.
+- **FTP `CanRead`/`CanWrite`** are fixed at open from the stream direction and
+  no longer flip mid-lifetime as the data channel drains.
+
 ---
 
 ## Exception changes
@@ -123,6 +153,11 @@ changed. Update your `catch` blocks accordingly.
 | `Rename` with a `/` or `\` in the name | silent move | **`ArgumentException`** |
 | Access denied on the **Local** driver | `FileHubException` | **`UnauthorizedAccessException`** |
 | OCI signed upload with header-binding options | silent, unconstrained URL | **`NotSupportedException`** |
+| `null` name to any name-taking API | `ArgumentException` | **`ArgumentNullException`** |
+| Empty or all-whitespace name | created / partial catch | **`ArgumentException`** |
+| Seeking a read stream past the end (S3/OCI) | `IOException` | allowed (mirrors `FileStream`) |
+| Flush after `Dispose` on an S3/OCI write stream | silent no-op | **`ObjectDisposedException`** |
+| FTP stream `Position` getter | returned inner position | **`NotSupportedException`** |
 
 Notes:
 
@@ -138,16 +173,34 @@ Notes:
 
 ## Signature &amp; API changes
 
+### `FileDirectory` renamed to `DirectoryEntry`
+
+The directory type is now `DirectoryEntry`, pairing with `FileEntry` under the
+shared `FileSystemEntry` base. The old name broke the `*Entry` suffix and
+carried a misleading `File` prefix on a type that models a directory.
+
+```csharp
+// 1.x
+FileDirectory root = hub.GetRoot();
+
+// 2.0
+DirectoryEntry root = hub.GetRoot();
+```
+
+Update every `FileDirectory` reference — type declarations, method signatures,
+and custom driver base classes — to `DirectoryEntry`. A global find-and-replace
+of the whole word is safe; no other type contains it as a substring.
+
 ### New / changed parameters
 
 ```csharp
 // Files
-FileEntry MoveTo(FileDirectory dir, string name, IProgress<TransferStatus> progress = null, bool overwrite = false);
-FileEntry CopyTo(FileDirectory dir, string name, IProgress<TransferStatus> progress = null, bool overwrite = false);
+FileEntry MoveTo(DirectoryEntry dir, string name, IProgress<TransferStatus> progress = null, bool overwrite = false);
+FileEntry CopyTo(DirectoryEntry dir, string name, IProgress<TransferStatus> progress = null, bool overwrite = false);
 
 // Directories — overwrite and recursive params added
-FileDirectory MoveTo(FileDirectory dir, string name, bool overwrite = false);
-FileDirectory CopyTo(FileDirectory dir, string name, bool overwrite = false);
+DirectoryEntry MoveTo(DirectoryEntry dir, string name, bool overwrite = false);
+DirectoryEntry CopyTo(DirectoryEntry dir, string name, bool overwrite = false);
 void Delete(bool recursive = false);
 void Delete(string name, bool recursive = false);
 ```
@@ -191,7 +244,7 @@ var hub = OracleObjectStorageFileHub.Create(OciHubOptions.FromConfigFile(...));
 
 ## Custom driver authors
 
-The abstract surface of `FileDirectory` flipped to **async-first**. Implement
+The abstract surface of `DirectoryEntry` flipped to **async-first**. Implement
 the async primitives; the base class supplies every sync sibling by bridging
 to them:
 
@@ -203,6 +256,13 @@ to them:
 - `CreateFileAsync(name)` must refuse an existing target (throw
   `FileAlreadyExistsException`); the `overwrite` overload is what clobbers.
 - `Rename` must reject path separators — call `NestedPath.EnsureLeaf(newName)`.
+- Validate names through `PathUtil.ValidateName` (or `ValidateLocalName`): it
+  now rejects `null` (`ArgumentNullException`) and empty/whitespace
+  (`ArgumentException`). Don't hand-roll the check.
+- Returned streams must follow the BCL `Stream` contract: a read stream may be
+  positioned past `Length` (a read there returns `0`, don't throw); flush/read/
+  write after `Dispose` must throw `ObjectDisposedException`; if `CanSeek` is
+  `false`, both `Position` accessors throw.
 - Enumeration stays sync-abstract (`IAsyncEnumerable` is absent on
   netstandard2.0); the async enumeration defaults wrap it.
 
@@ -221,3 +281,7 @@ See [Custom drivers](Custom-Drivers) for the full contract.
 - [ ] Stop passing header-binding options to OCI signed uploads (or catch `NotSupportedException`).
 - [ ] Move `StreamPreference` into `FileWriteOptions`; drop any `IMultipartUploadable` / `DirectoryPathMode` usage.
 - [ ] Switch cloud hubs to `Create(S3HubOptions.From*)` / `Create(OciHubOptions.From*)`.
+- [ ] Rename every `FileDirectory` reference to `DirectoryEntry`.
+- [ ] Trim names before use; expect `ArgumentException` on empty/whitespace and `ArgumentNullException` on `null`.
+- [ ] Drop any `catch (IOException)` that relied on S3/OCI throwing when seeking past end of stream.
+- [ ] Don't flush an S3/OCI write stream after disposing it (throws `ObjectDisposedException`); don't read `Position` on an FTP stream.

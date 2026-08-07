@@ -2,9 +2,9 @@
 
 Any backend — S3, Azure Blob, SFTP, HTTP, a database — plugs into FileHub by deriving from three base types:
 
-- `FileDirectory`
+- `DirectoryEntry`
 - `FileEntry`
-- `IFileHub` (factory that produces a root `FileDirectory`)
+- `IFileHub` (factory that produces a root `DirectoryEntry`)
 
 Optionally implement [`IUrlAccessible`](API#iurlaccessible) on the file class for URL-reachable items.
 
@@ -17,15 +17,15 @@ public interface IMyFileHub : IFileHub { }
 
 public class MyFileHub : IMyFileHub
 {
-    public FileDirectory Root { get; }
+    public DirectoryEntry Root { get; }
 
     public MyFileHub() => Root = new MyDirectory("root", parent: null);
 }
 
-public class MyDirectory : FileDirectory
+public class MyDirectory : DirectoryEntry
 {
     public override string Path { get; }
-    public override FileDirectory Parent { get; }
+    public override DirectoryEntry Parent { get; }
     public override DateTime CreationTimeUtc { get; } = DateTime.UtcNow;
     public override DateTime LastWriteTimeUtc => CreationTimeUtc;
 
@@ -67,12 +67,12 @@ public class MyDirectory : FileDirectory
 public class MyFile : FileEntry
 {
     public override string Path => System.IO.Path.Combine(Parent.Path, Name);
-    public override FileDirectory Parent { get; }
+    public override DirectoryEntry Parent { get; }
     public override long Length => /* ... */;
     public override DateTime CreationTimeUtc { get; }
     public override DateTime LastWriteTimeUtc => /* ... */;
 
-    public MyFile(FileDirectory parent, string name) : base(name) => Parent = parent;
+    public MyFile(DirectoryEntry parent, string name) : base(name) => Parent = parent;
 
     public override bool Exists() => /* ... */;
 
@@ -87,16 +87,16 @@ public class MyFile : FileEntry
 
 1. **`ThrowIfReadOnly()` is the first line of every write.** That's how `AsReadOnly()` works — see [Security](Security#read-only).
 2. **`ValidateName(name)` on every caller-supplied leaf name.** Portable rule (`PathUtil.ValidateName`, identical on every OS): blocks `null`, empty, `.`, `..`, path separators and control characters. Drivers backed by a real file system layer `PathUtil.ValidateLocalName` on top for the OS-specific characters.
-3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `FileDirectory`, or an equivalent prefix check (see `PathUtil.EnsureWithinRootPrefix` in the core package).
+3. **Enforce the sandbox** if your backend has an addressable namespace. Use `ResolveSafePath` / `EnsureWithinRoot` on `DirectoryEntry`, or an equivalent prefix check (see `PathUtil.EnsureWithinRootPrefix` in the core package).
 4. **Don't leak SDK types.** Wrap external SDK exceptions into `FileHubException` when they represent I/O failure; keep SDK types internal.
 5. **Ship a marker interface** — `public interface IMyFileHub : IFileHub { }` — so DI consumers can bind to your driver without widening to `IFileHub`.
 6. **Implement `FileExistsAsync` and `DirectoryExistsAsync` separately.** Each abstract method should use the cheapest probe your backend offers (one call apiece is the target). Callers that want either combine the two themselves.
-7. **Honour `overwrite` if you override the copy/move fast path.** `FileEntry.CopyTo`/`MoveTo` take `bool overwrite = false`; the base guards it via `FileDirectory.Exists`/`ExistsAsync` and throws `FileAlreadyExistsException` on an existing destination unless `overwrite: true`. If you override for a native same-backend path (server-side copy/rename), re-check the destination with an `Exists` probe before the server op when `overwrite` is `false` — don't let the backend clobber silently. Likewise **`Rename` must never overwrite**: probe first and throw `FileAlreadyExistsException` on a taken name.
+7. **Honour `overwrite` if you override the copy/move fast path.** `FileEntry.CopyTo`/`MoveTo` take `bool overwrite = false`; the base guards it via `DirectoryEntry.Exists`/`ExistsAsync` and throws `FileAlreadyExistsException` on an existing destination unless `overwrite: true`. If you override for a native same-backend path (server-side copy/rename), re-check the destination with an `Exists` probe before the server op when `overwrite` is `false` — don't let the backend clobber silently. Likewise **`Rename` must never overwrite**: probe first and throw `FileAlreadyExistsException` on a taken name.
 8. **Optionally override `ExistsAsync(string name)` / `CombineChildPath`.** The base `ExistsAsync(name)` does a file-then-directory probe; if one backend request can answer "is anything at this name?" (e.g. a single LIST on object storage), override it. Override `CombineChildPath` when child paths don't use the driver-neutral `/` separator (the Local driver joins with the OS-native separator).
 
 ## Async first
 
-On `FileDirectory` the abstract surface is async — you implement `DeleteAsync`, `CreateFileAsync`, etc., and the base class supplies every sync sibling by bridging to them (thread-pool offload + block, deadlock-safe under a `SynchronizationContext`). Don't implement both rails independently:
+On `DirectoryEntry` the abstract surface is async — you implement `DeleteAsync`, `CreateFileAsync`, etc., and the base class supplies every sync sibling by bridging to them (thread-pool offload + block, deadlock-safe under a `SynchronizationContext`). Don't implement both rails independently:
 
 ```csharp
 public override async Task DeleteAsync(CancellationToken ct = default)
@@ -255,7 +255,7 @@ See [Dependency Injection](Dependency-Injection) for named hubs and lifetime con
 ## Checklist
 
 - [ ] `MyFileHub : IMyFileHub : IFileHub` with a `Root`
-- [ ] `MyDirectory : FileDirectory` — every abstract overridden
+- [ ] `MyDirectory : DirectoryEntry` — every abstract overridden
 - [ ] `MyFile : FileEntry` — every abstract overridden
 - [ ] `ThrowIfReadOnly()` on every mutation
 - [ ] `ValidateName(name)` on every caller-supplied leaf

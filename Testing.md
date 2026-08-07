@@ -4,7 +4,7 @@ Swap disk for memory — the same code that runs in production against `LocalFil
 
 ## The idea
 
-Code under test depends on `IFileHub` / `FileDirectory`, not a driver. Production wires in `LocalFileHub`; tests wire in `MemoryFileHub`.
+Code under test depends on `IFileHub` / `DirectoryEntry`, not a driver. Production wires in `LocalFileHub`; tests wire in `MemoryFileHub`.
 
 ```csharp
 public class ReportService(IFileHub hub)
