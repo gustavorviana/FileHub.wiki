@@ -275,6 +275,29 @@ var hub = AmazonS3FileHub.Create(AmazonS3HubOptions.FromAccessKey(...));
 var hub = OracleObjectStorageFileHub.Create(OracleObjectStorageHubOptions.FromConfigFile(...));
 ```
 
+### FTP hub uses a single `Create(FtpHubOptions)` entry point
+
+`FtpFileHub.Connect` / `ConnectAsync`, `FromCredentials` / `FromCredentialsAsync`,
+and `FromClient` / `FromClientAsync` were removed in favour of one factory pair,
+`Create(FtpHubOptions)` / `CreateAsync(...)`. Connection, root, and the new FTPS
+(TLS) settings all live on `FtpHubOptions`.
+
+```csharp
+// 1.x
+var hub = FtpFileHub.Connect("ftp.example.com", user: "svc", password: "s3cret");
+var hub = await FtpFileHub.FromClientAsync(client, ownsClient: true);
+
+// 2.0
+var hub = FtpFileHub.Create(
+    FtpHubOptions.FromCredentials("ftp.example.com", user: "svc", password: "s3cret"));
+var hub = await FtpFileHub.CreateAsync(FtpHubOptions.FromClient(client, ownsClient: true));
+
+// New: FTPS
+var hub = FtpFileHub.Create(FtpHubOptions.FromCredentials(
+    "ftp.example.com", user: "svc", password: "s3cret",
+    encryption: FluentFTP.FtpEncryptionMode.Explicit));
+```
+
 ---
 
 ## Custom driver authors

@@ -1,41 +1,41 @@
 # Driver: FTP
 
-Driver for plain FTP servers (port 21). Ships in the `FileHub.Ftp` package, backed by [FluentFTP](https://github.com/robinrodricks/FluentFTP). A hub instance is scoped to a single FTP connection; an optional root path narrows visibility to a subdirectory on the server.
+Driver for FTP and FTPS servers. Ships in the `FileHub.Ftp` package, backed by [FluentFTP](https://github.com/robinrodricks/FluentFTP). A hub instance is scoped to a single FTP connection; an optional root path narrows visibility to a subdirectory on the server.
 
 ```csharp
 using FileHub.Ftp;
 
-using var hub = FtpFileHub.Connect(
+using var hub = FtpFileHub.Create(FtpHubOptions.FromCredentials(
     host:     "ftp.example.com",
     user:     "svc",
     password: "s3cret",
-    rootPath: "/uploads/2026");
+    rootPath: "/uploads/2026"));
 ```
 
 Always `using` or register as a singleton — the hub owns the FTP control connection and disposes it.
 
-## Factories
+## Construction
 
-Both a sync and async factory exist for each construction style. Sync delegates to async at the boundary; prefer the async variant under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking.
+A single entry point — `FtpFileHub.Create(FtpHubOptions)` and its async sibling `CreateAsync(FtpHubOptions, CancellationToken)` — so there is no per-style sync/async factory sprawl. Sync delegates to async at the boundary; prefer `CreateAsync` under a `SynchronizationContext` (UI, ASP.NET classic) to avoid blocking. All connection, root, and FTPS settings live on `FtpHubOptions`:
 
-| Sync | Async | Use |
-|---|---|---|
-| `Connect(host, port?, user?, password?, rootPath?)` | `ConnectAsync(...)` | Open a fresh connection with inline credentials. Default port 21, default user `anonymous`. Hub owns the client. |
-| `FromCredentials(host, port, NetworkCredential, rootPath?)` | `FromCredentialsAsync(...)` | Credentials from a secret store / DI. Hub owns the client. |
-| `FromClient(AsyncFtpClient, ownsClient?, rootPath?)` | `FromClientAsync(...)` | Reuse an externally-configured FluentFTP client. `ownsClient` defaults to `false` — caller keeps ownership, hub disposal is a no-op on the client. Pass `true` if the client was built just for this hub and you want the hub to dispose it. |
+| `FtpHubOptions` factory | Use |
+|---|---|
+| `FromCredentials(host, port?, user?, password?, rootPath?, encryption?, certificateValidation?)` | Fresh connection with inline credentials. Default port 21, default user `anonymous`. A `NetworkCredential` overload exists for secrets from a store / DI. |
+| `FromClient(AsyncFtpClient, ownsClient?, rootPath?)` | Reuse an externally-configured FluentFTP client. `ownsClient` defaults to `false` — caller keeps ownership, hub disposal is a no-op on the client. Pass `true` to transfer ownership. |
+| `new FtpHubOptions { ... }` | Object initializer for advanced cases. |
 
 Nested directory paths (`"a/b/c"`) resolve in a single round-trip: one recursive `MKD` on create, one existence probe on open.
 
 ```csharp
-var hub = await FtpFileHub.ConnectAsync(
+var hub = await FtpFileHub.CreateAsync(FtpHubOptions.FromCredentials(
     host:     "ftp.example.com",
     port:     21,
     user:     credentials.UserName,
     password: credentials.Password,
-    rootPath: "/uploads");
+    rootPath: "/uploads"));
 ```
 
-If `rootPath` is not `/`, the factory ensures the directory exists on the server (creating it recursively if missing) before returning.
+If `rootPath` is not `/`, `Create` ensures the directory exists on the server (creating it recursively if missing) before returning.
 
 ## Interface
 
@@ -137,9 +137,30 @@ FluentFTP-specific exceptions never leak — they are translated at the driver b
 
 `FtpDriverException` is the per-provider driver exception (mirroring `AmazonS3DriverException` / `OracleObjectStorageDriverException`). It exposes `CompletionCode` (the FTP reply code, e.g. `"530"`) and `Path`, and derives from `FileHubException : IOException`, so a broad `catch (IOException)` or `catch (FileHubException)` still catches it. `FtpTransferTruncatedException` also derives from `FileHubException`.
 
-## FTPS (not in scope)
+## FTPS (TLS)
 
-Plain FTP only. FluentFTP also supports FTPS (FTP over TLS, same port, same commands with a TLS handshake). Enabling it would be a small configuration change on the internal client but is not exposed through the current factories.
+FTPS is configured through `FtpHubOptions` and the `Create` factory:
+
+```csharp
+using FluentFTP; // FtpEncryptionMode
+
+using var hub = FtpFileHub.Create(FtpHubOptions.FromCredentials(
+    "ftp.example.com", user: "svc", password: "s3cret",
+    encryption: FtpEncryptionMode.Explicit));
+```
+
+`encryption` is FluentFTP's `FtpEncryptionMode`:
+
+| `FtpEncryptionMode` | Meaning |
+|---|---|
+| `None` | Plain FTP (default) |
+| `Explicit` | FTPES — connect plaintext then `AUTH TLS` (usually port 21) |
+| `Implicit` | TLS from the first byte (usually port 990) |
+| `Auto` | Try explicit, fall back to plaintext (convenient, not downgrade-safe) |
+
+- **Data channel** is encrypted too by default (`FtpHubOptions.DataConnectionEncryption`).
+- **Certificate validation** is on by default — an untrusted or invalid server certificate fails the connection. Supply `certificateValidation` (a BCL `RemoteCertificateValidationCallback`, not a FluentFTP type) to accept a self-signed certificate in development.
+- The convenience factories (`Connect` / `FromCredentials(host, ...)`) remain plain FTP; use `Create(FtpHubOptions)` for TLS. Advanced TLS tuning is still possible by configuring an `AsyncFtpClient` yourself and passing it via `FtpHubOptions.FromClient`.
 
 ## SFTP is a different protocol
 
@@ -149,7 +170,7 @@ SFTP (FTP over SSH, port 22) shares no wire-level compatibility with FTP. A sepa
 
 ```csharp
 services.AddFileHub<IFtpFileHub>(sp =>
-    FtpFileHub.Connect(opts.Host, user: opts.User, password: opts.Password, rootPath: opts.Root));
+    FtpFileHub.Create(FtpHubOptions.FromCredentials(opts.Host, user: opts.User, password: opts.Password, rootPath: opts.Root)));
 ```
 
 Register as a singleton so the FTP control connection is reused. For multiple servers use named hubs — see [Dependency Injection](Dependency-Injection).
