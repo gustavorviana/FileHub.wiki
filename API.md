@@ -3,7 +3,7 @@
 All types live in the `FileHub` namespace. Each driver ships a marker interface (e.g. `ILocalFileHub`) that inherits from `IFileHub`.
 
 - [IFileHub](#ifilehub)
-- [DirectoryEntry](#filedirectory)
+- [DirectoryEntry](#directoryentry)
 - [FileEntry](#fileentry)
 - [FileSystemEntry](#filesystementry) (common base)
 - [IUrlAccessible](#iurlaccessible)
@@ -186,7 +186,7 @@ new MultipartStreamOptions(
     partSize: 64 * 1024 * 1024)
 ```
 
-Set it on `S3HubOptions.Multipart` / `OciHubOptions.Multipart` for the whole hub, or on the provider-specific `S3WriteOptions.Multipart` / `OciWriteOptions.Multipart` for one write. The per-write value replaces the complete hub policy. `Single` ignores both values; `Multipart` ignores `Threshold` but uses `PartSize`.
+Set it on `AmazonS3HubOptions.Multipart` / `OracleObjectStorageHubOptions.Multipart` for the whole hub, or on the provider-specific `S3WriteOptions.Multipart` / `OciWriteOptions.Multipart` for one write. The per-write value replaces the complete hub policy. `Single` ignores both values; `Multipart` ignores `Threshold` but uses `PartSize`.
 
 ```csharp
 // Known-large payload: skip the initial single-request buffer.

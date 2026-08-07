@@ -44,7 +44,7 @@ var hub = new LocalFileHub(@"C:\data");
 // hub.Root is the sandbox. Nothing outside C:\data is reachable.
 ```
 
-`Root` is a [`DirectoryEntry`](API#filedirectory) — everything else is reached from here.
+`Root` is a [`DirectoryEntry`](API#directoryentry) — everything else is reached from here.
 
 ## Files
 

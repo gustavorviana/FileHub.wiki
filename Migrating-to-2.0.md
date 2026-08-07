@@ -168,6 +168,12 @@ Notes:
 - `UnauthorizedAccessException` is now surfaced **unwrapped** on every backend
   (S3/OCI already mapped 401/403 to it). A single `catch
   (UnauthorizedAccessException)` now covers Local too.
+- FTP driver-level failures now throw the new `FtpDriverException` (exposing
+  `CompletionCode` / `Path`) instead of a bare `FileHubException`, completing the
+  per-provider exception family alongside `AmazonS3DriverException` /
+  `OracleObjectStorageDriverException`. It derives from `FileHubException`, so
+  existing `catch (FileHubException)` / `catch (IOException)` blocks are
+  unaffected — this is additive.
 
 ---
 
@@ -191,6 +197,30 @@ Update every `FileDirectory` reference — type declarations, method signatures,
 and custom driver base classes — to `DirectoryEntry`. A global find-and-replace
 of the whole word is safe; no other type contains it as a substring.
 
+### Cloud options and driver-exception types use the full provider prefix
+
+Each provider now uses **one** prefix across its public types, so a single call
+no longer mixes two spellings of the same backend:
+
+| 1.x | 2.0 |
+|---|---|
+| `S3HubOptions` | `AmazonS3HubOptions` |
+| `S3DriverException` | `AmazonS3DriverException` |
+| `OciHubOptions` | `OracleObjectStorageHubOptions` |
+| `OciDriverException` | `OracleObjectStorageDriverException` |
+
+```csharp
+// 1.x
+var hub = AmazonS3FileHub.Create(S3HubOptions.FromProfile("reports"));
+
+// 2.0 — hub and options share the AmazonS3 prefix
+var hub = AmazonS3FileHub.Create(AmazonS3HubOptions.FromProfile("reports"));
+```
+
+The factory methods (`From*`), properties, and members are otherwise unchanged —
+only the type name differs. Internal types (clients, sessions, streams) keep
+their short names; they never appear in consumer code.
+
 ### New / changed parameters
 
 ```csharp
@@ -207,6 +237,11 @@ void Delete(string name, bool recursive = false);
 
 The defaults keep most call sites compiling, but the runtime behavior changed
 (see above) — review calls that relied on the old clobber/recursive defaults.
+
+Directory `MoveTo`/`CopyTo` intentionally omit the `IProgress<TransferStatus>`
+parameter that the file overloads carry: a directory transfer is recursive, so
+a single aggregate progress figure would be misleading. Track progress per file
+if you need it.
 
 ### Write stream preference moved into `FileWriteOptions`
 
@@ -236,8 +271,8 @@ were removed. Build the options object instead:
 var hub = AmazonS3FileHub.FromAccessKey(...);
 
 // 2.0
-var hub = AmazonS3FileHub.Create(S3HubOptions.FromAccessKey(...));
-var hub = OracleObjectStorageFileHub.Create(OciHubOptions.FromConfigFile(...));
+var hub = AmazonS3FileHub.Create(AmazonS3HubOptions.FromAccessKey(...));
+var hub = OracleObjectStorageFileHub.Create(OracleObjectStorageHubOptions.FromConfigFile(...));
 ```
 
 ---
@@ -280,8 +315,9 @@ See [Custom drivers](Custom-Drivers) for the full contract.
 - [ ] Catch `UnauthorizedAccessException` for Local permission errors (was `FileHubException`).
 - [ ] Stop passing header-binding options to OCI signed uploads (or catch `NotSupportedException`).
 - [ ] Move `StreamPreference` into `FileWriteOptions`; drop any `IMultipartUploadable` / `DirectoryPathMode` usage.
-- [ ] Switch cloud hubs to `Create(S3HubOptions.From*)` / `Create(OciHubOptions.From*)`.
+- [ ] Switch cloud hubs to `Create(AmazonS3HubOptions.From*)` / `Create(OracleObjectStorageHubOptions.From*)`.
 - [ ] Rename every `FileDirectory` reference to `DirectoryEntry`.
+- [ ] Rename `S3HubOptions`/`OciHubOptions` and `S3DriverException`/`OciDriverException` to their full-prefix (`AmazonS3*` / `OracleObjectStorage*`) forms.
 - [ ] Trim names before use; expect `ArgumentException` on empty/whitespace and `ArgumentNullException` on `null`.
 - [ ] Drop any `catch (IOException)` that relied on S3/OCI throwing when seeking past end of stream.
 - [ ] Don't flush an S3/OCI write stream after disposing it (throws `ObjectDisposedException`); don't read `Position` on an FTP stream.

@@ -9,7 +9,7 @@ using Amazon.Runtime;
 using FileHub.AmazonS3;
 
 using var hub = AmazonS3FileHub.Create(
-    S3HubOptions.FromCredentials(
+    AmazonS3HubOptions.FromCredentials(
         bucketName:  "reports",
         credentials: new BasicAWSCredentials(key, secret),
         region:      "us-east-1",
@@ -22,41 +22,41 @@ Always `using` or register as a singleton — the hub owns the AWSSDK HTTP clien
 
 Two layers:
 
-- **`S3HubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
-- **`new S3HubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
+- **`AmazonS3HubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
+- **`new AmazonS3HubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
 
-Both produce an `S3HubOptions` passed to `AmazonS3FileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
+Both produce an `AmazonS3HubOptions` passed to `AmazonS3FileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
 
 ### Auth strategies
 
 | Factory | Required | Optional | Use |
 |---|---|---|---|
-| `S3HubOptions.FromProfile(bucketName, profile?, region?, rootPath?)` | `bucketName` | `profile` (default `"default"`), `region` (read from profile when omitted), `rootPath` | Reads `~/.aws/credentials`. Hub creates and owns the SDK client. |
-| `S3HubOptions.FromCredentials(bucketName, credentials, region, rootPath?)` | `bucketName`, `credentials`, `region` | `rootPath` | Explicit `AWSCredentials` (IAM role, instance profile, env vars, STS). Hub creates and owns the SDK client. |
-| `S3HubOptions.FromClient(bucketName, IAmazonS3, region, rootPath?)` | `bucketName`, `client`, `region` | `rootPath` | Reuse an existing `IAmazonS3`. Caller keeps ownership; hub disposal is a no-op. |
-| `S3HubOptions.FromClient(bucketName, AmazonS3Client, rootPath?)` | `bucketName`, `client` | `rootPath` | Same as above but takes an `AmazonS3Client` directly — region is read from `client.Config.RegionEndpoint`. |
+| `AmazonS3HubOptions.FromProfile(bucketName, profile?, region?, rootPath?)` | `bucketName` | `profile` (default `"default"`), `region` (read from profile when omitted), `rootPath` | Reads `~/.aws/credentials`. Hub creates and owns the SDK client. |
+| `AmazonS3HubOptions.FromCredentials(bucketName, credentials, region, rootPath?)` | `bucketName`, `credentials`, `region` | `rootPath` | Explicit `AWSCredentials` (IAM role, instance profile, env vars, STS). Hub creates and owns the SDK client. |
+| `AmazonS3HubOptions.FromClient(bucketName, IAmazonS3, region, rootPath?)` | `bucketName`, `client`, `region` | `rootPath` | Reuse an existing `IAmazonS3`. Caller keeps ownership; hub disposal is a no-op. |
+| `AmazonS3HubOptions.FromClient(bucketName, AmazonS3Client, rootPath?)` | `bucketName`, `client` | `rootPath` | Same as above but takes an `AmazonS3Client` directly — region is read from `client.Config.RegionEndpoint`. |
 
 When `rootPath` is not empty the factory ensures the prefix marker exists on the bucket before returning.
 
 ```csharp
 // Profile (~/.aws/credentials)
 var hub = await AmazonS3FileHub.CreateAsync(
-    S3HubOptions.FromProfile("reports", profile: "prod", region: "sa-east-1", rootPath: "archive/2026"));
+    AmazonS3HubOptions.FromProfile("reports", profile: "prod", region: "sa-east-1", rootPath: "archive/2026"));
 
 // Explicit credentials
 var hub = AmazonS3FileHub.Create(
-    S3HubOptions.FromCredentials("reports", new BasicAWSCredentials(key, secret), "us-east-1"));
+    AmazonS3HubOptions.FromCredentials("reports", new BasicAWSCredentials(key, secret), "us-east-1"));
 
 // Reuse a pre-configured client (region from AmazonS3Client.Config)
-var hub = AmazonS3FileHub.Create(S3HubOptions.FromClient("reports", existingAmazonS3Client));
+var hub = AmazonS3FileHub.Create(AmazonS3HubOptions.FromClient("reports", existingAmazonS3Client));
 ```
 
 ### SDK configuration (`SdkConfig`)
 
-When the hub creates its own client (`FromProfile` / `FromCredentials` strategies), `S3HubOptions.SdkConfig` passes an `AmazonS3Config` through to it — retry mode, timeouts, proxy, anything the SDK exposes. The hub pins nothing: when `SdkConfig` is null, plain AWS SDK defaults apply. The resolved `Region` always takes precedence over a `RegionEndpoint` set on the config; leave `Region` null to use the config's. `SdkConfig` is mutually exclusive with `Client` — an external client already carries its own configuration.
+When the hub creates its own client (`FromProfile` / `FromCredentials` strategies), `AmazonS3HubOptions.SdkConfig` passes an `AmazonS3Config` through to it — retry mode, timeouts, proxy, anything the SDK exposes. The hub pins nothing: when `SdkConfig` is null, plain AWS SDK defaults apply. The resolved `Region` always takes precedence over a `RegionEndpoint` set on the config; leave `Region` null to use the config's. `SdkConfig` is mutually exclusive with `Client` — an external client already carries its own configuration.
 
 ```csharp
-var hub = await AmazonS3FileHub.CreateAsync(new S3HubOptions
+var hub = await AmazonS3FileHub.CreateAsync(new AmazonS3HubOptions
 {
     BucketName = "reports",
     Credentials = new BasicAWSCredentials(key, secret),
@@ -70,7 +70,7 @@ var hub = await AmazonS3FileHub.CreateAsync(new S3HubOptions
 });
 ```
 
-> The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(S3HubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
+> The legacy positional factories on the hub class — `AmazonS3FileHub.FromProfile`, `FromCredentials`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(AmazonS3HubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
 
 ## Interface
 
@@ -109,7 +109,7 @@ hub.Root.DirectoryExists("foo");   // 1 LIST(prefix/foo/, limit=1) — covers ex
 - `DirectoryExists(name)` — single `LIST prefix/name/ limit=1`. Covers both marker-backed and implicit prefixes in one call; no HEAD-first probe.
 - `dir.Exists()` and `TryOpenDirectory(name)` use the same single-LIST probe.
 
-Callers that legitimately want either ("anything called `foo` here?") should call both — see [API → DirectoryEntry](API#filedirectory).
+Callers that legitimately want either ("anything called `foo` here?") should call both — see [API → DirectoryEntry](API#directoryentry).
 
 `IsPublic` / `GetBucketAsync` is probed once via `GetBucketPolicyStatus` and memoized per hub, so URL-related calls don't repeat round-trips per file.
 
@@ -167,7 +167,7 @@ if (hub.Root.TryOpenFile("reports/2026/q1.pdf", out var existing))
 
 The driver never makes a request that isn't strictly needed. The rules:
 
-- `OpenFile(name, true)` / `OpenDirectory(name, true)` / nested-path `CreateFile("a/b/c.txt")` / `CreateDirectory("a/b/c")` (in `Direct` mode) **never create intermediate markers**. Result: a single `PutObject` for the leaf; everything else is virtual.
+- `OpenFile(name, true)` / `OpenDirectory(name, true)` / nested-path `CreateFile("a/b/c.txt")` / `CreateDirectory("a/b/c")` **never create intermediate markers**. Result: a single `PutObject` for the leaf; everything else is virtual.
 - `FileExists(name)`: 1 HEAD.
 - `DirectoryExists(name)` / `dir.Exists()` / `TryOpenDirectory(name)`: single `LIST(prefix, limit=1)`. Covers marker-backed and implicit prefixes in one call.
 - `CopyAllObjects` (`dir.CopyTo` / `dir.MoveTo` / `dir.Rename`): no post-loop marker enforcement. If the source had a marker it's copied along; if not, the destination prefix stays implicit.
@@ -344,7 +344,7 @@ Practical implications:
 
 - **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjectsV2` pages — easily dollars of API spend per call.
 - **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
-- **Throttling.** S3 may return `SlowDown` / 503 when delete velocity is too high. Retry behavior is whatever the SDK client is configured with — AWS SDK defaults, or your `S3HubOptions.SdkConfig` / external client settings; once retries are exhausted the operation surfaces the failure (see partial-failure section below).
+- **Throttling.** S3 may return `SlowDown` / 503 when delete velocity is too high. Retry behavior is whatever the SDK client is configured with — AWS SDK defaults, or your `AmazonS3HubOptions.SdkConfig` / external client settings; once retries are exhausted the operation surfaces the failure (see partial-failure section below).
 
 If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
 
@@ -404,7 +404,7 @@ Each read pulls a 10 MiB window via `GetObject` with a `Range` header; the strea
 
 ### Write stream (`GetWriteStream` / `GetWriteStreamAsync`) — single PUT, spills to multipart
 
-Writes are buffered in memory up to the configured threshold (32 MiB by default). Payloads that stay under it commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** using configurable parts (64 MiB by default). Configure the hub with `S3HubOptions.Multipart = new MultipartStreamOptions(threshold, partSize)`, or override one write with `S3WriteOptions.Multipart`. Implications:
+Writes are buffered in memory up to the configured threshold (32 MiB by default). Payloads that stay under it commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** using configurable parts (64 MiB by default). Configure the hub with `AmazonS3HubOptions.Multipart = new MultipartStreamOptions(threshold, partSize)`, or override one write with `S3WriteOptions.Multipart`. Implications:
 
 - **Payloads within the threshold (32 MiB by default)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
 - **Payloads past the threshold**: multipart under the hood with a bounded part buffer (64 MiB by default). After the spill, `Flush` is a no-op (S3 cannot append; the object materializes at `CompleteMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed. S3 permits at most 10,000 parts; increase `PartSize` for objects beyond roughly 625 GiB with the default.
@@ -601,7 +601,7 @@ These S3 features exist but are not surfaced by the driver in v1. Configure them
 ```csharp
 services.AddFileHub<IAmazonS3FileHub>(sp =>
     AmazonS3FileHub.Create(
-        S3HubOptions.FromProfile("reports", region: "us-east-1", rootPath: "archive/2026")));
+        AmazonS3HubOptions.FromProfile("reports", region: "us-east-1", rootPath: "archive/2026")));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).

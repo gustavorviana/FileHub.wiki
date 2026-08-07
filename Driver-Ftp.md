@@ -55,14 +55,16 @@ Unlike object storage, FTP is already hierarchical — the driver is a thin mapp
 | Listing | `LIST` (via FluentFTP's `GetListing`) filtered to files or dirs |
 | Sandbox | Every path is verified against the configured `rootPath`; names outside it throw `FileHubException` |
 
-## Directory path mode
+## Nested directory creation
 
-| Mode | `CreateDirectory("a/b/c")` | `TryOpenDirectory("a/b/c")` | Default on |
-|---|---|---|---|
-| `OpenIntermediates` | open-or-create per segment | `CWD` per segment | **FTP**, Local, Memory |
-| `Direct` | single `MKD -p` equivalent on the leaf | single existence probe on the leaf | OCI |
+`CreateDirectory("a/b/c")` materialises every missing intermediate. FTP has no
+atomic `MKD -p`, so the driver issues one `MKD` per segment (`a`, `a/b`,
+`a/b/c`), skipping segments that already exist. `TryOpenDirectory("a/b/c")`
+probes the leaf. Path-traversal guards (`..`, `.`, absolute paths) always apply.
 
-Path-traversal guards (`..`, `.`, absolute paths) apply in both modes.
+(The 1.x `DirectoryPathMode` — `OpenIntermediates` / `Direct` — was removed in
+2.0; nested paths now always create intermediates in the fewest operations the
+backend allows. See [Migrating to 2.0](Migrating-to-2.0#directorypathmode-dropped).)
 
 ## Existence probes
 
@@ -77,7 +79,7 @@ Each is a single round-trip.
 
 ## Nested paths in `CreateFile` / `OpenFile` / `TryOpenFile`
 
-`CreateFile("a/b/c.txt")` (and `OpenFile` / `TryOpenFile`) creates the file at the nested location, auto-creating intermediate directories with `MKD` per segment (the FTP driver defaults to `OpenIntermediates`). Both `/` and `\` separators work; `..` is rejected with `FileHubException`.
+`CreateFile("a/b/c.txt")` (and `OpenFile` / `TryOpenFile`) creates the file at the nested location, auto-creating intermediate directories with `MKD` per segment. Both `/` and `\` separators work; `..` is rejected with `FileHubException`.
 
 ```csharp
 hub.Root.CreateFile("uploads/2026/q1.pdf").SetText("...");
@@ -121,6 +123,19 @@ The FTP driver follows the same delete contract as every other backend — it is
 - Seeking is not supported on either direction — FTP data channels are sequential. `CanSeek` is `false`, and both the getter and setter of `Position` throw `NotSupportedException`.
 - On a write stream `Length` reports the bytes written so far (it does not throw); on a read stream it reports the file's cached length.
 - Only **one** stream open per file at a time — a second concurrent open throws `InvalidOperationException`.
+
+## Exceptions
+
+FluentFTP-specific exceptions never leak — they are translated at the driver boundary:
+
+| Condition | Exception |
+|---|---|
+| Missing path (`550`, "not found") | `FileNotFoundException` |
+| Authentication failure | `UnauthorizedAccessException` |
+| Any other FTP command / transfer failure | `FtpDriverException` |
+| Upload stored fewer bytes than sent | `FtpTransferTruncatedException` |
+
+`FtpDriverException` is the per-provider driver exception (mirroring `AmazonS3DriverException` / `OracleObjectStorageDriverException`). It exposes `CompletionCode` (the FTP reply code, e.g. `"530"`) and `Path`, and derives from `FileHubException : IOException`, so a broad `catch (IOException)` or `catch (FileHubException)` still catches it. `FtpTransferTruncatedException` also derives from `FileHubException`.
 
 ## FTPS (not in scope)
 

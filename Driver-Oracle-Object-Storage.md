@@ -6,7 +6,7 @@ Driver for Oracle Cloud Infrastructure (OCI) Object Storage. Ships in the `FileH
 using FileHub.OracleObjectStorage;
 
 using var hub = OracleObjectStorageFileHub.Create(
-    OciHubOptions.FromConfigFile(bucketName: "reports", rootPath: "archive/2026"));
+    OracleObjectStorageHubOptions.FromConfigFile(bucketName: "reports", rootPath: "archive/2026"));
 ```
 
 Always `using` or register as a singleton — the hub owns the SDK HTTP client by default.
@@ -15,34 +15,34 @@ Always `using` or register as a singleton — the hub owns the SDK HTTP client b
 
 Two layers:
 
-- **`OciHubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
-- **`new OciHubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
+- **`OracleObjectStorageHubOptions.From*`** — typed factories, one per valid auth strategy. Captures only the params relevant to that strategy; impossible to mix mutually-exclusive fields. **Use these by default.**
+- **`new OracleObjectStorageHubOptions { … }`** — raw object initializer. Escape hatch for unusual combinations.
 
-Both produce an `OciHubOptions` passed to `OracleObjectStorageFileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
+Both produce an `OracleObjectStorageHubOptions` passed to `OracleObjectStorageFileHub.Create(...)` (or `CreateAsync(..., ct)` under a `SynchronizationContext`).
 
 ### Auth strategies
 
 | Factory | Required | Optional | Use |
 |---|---|---|---|
-| `OciHubOptions.FromConfigFile(bucketName, profile?, configFilePath?, rootPath?)` | `bucketName` | `profile` (default `"DEFAULT"`), `configFilePath` (default `~/.oci/config`), `rootPath` | Region from profile, namespace via `GetNamespace`. Hub creates and owns the SDK client. |
-| `OciHubOptions.FromProvider(bucketName, IAuthenticationDetailsProvider, regionId, rootPath?)` | `bucketName`, `provider`, `regionId` | `rootPath` | Instance principals, resource principals, custom. Namespace via `GetNamespace`. Hub creates and owns the SDK client. |
-| `OciHubOptions.FromProvider(bucketName, ConfigFileAuthenticationDetailsProvider, rootPath?)` | `bucketName`, `provider` | `rootPath` | Region read from `provider.Region.RegionId` — no need to repeat. |
-| `OciHubOptions.FromClient(bucketName, ObjectStorageClient, regionId, namespace, rootPath?)` | `bucketName`, `client`, `regionId`, `namespace` | `rootPath` | Reuse an existing client. **`regionId` and `namespace` both required** (no auto-resolution path). Caller keeps ownership; hub disposal is a no-op. |
+| `OracleObjectStorageHubOptions.FromConfigFile(bucketName, profile?, configFilePath?, rootPath?)` | `bucketName` | `profile` (default `"DEFAULT"`), `configFilePath` (default `~/.oci/config`), `rootPath` | Region from profile, namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OracleObjectStorageHubOptions.FromProvider(bucketName, IAuthenticationDetailsProvider, regionId, rootPath?)` | `bucketName`, `provider`, `regionId` | `rootPath` | Instance principals, resource principals, custom. Namespace via `GetNamespace`. Hub creates and owns the SDK client. |
+| `OracleObjectStorageHubOptions.FromProvider(bucketName, ConfigFileAuthenticationDetailsProvider, rootPath?)` | `bucketName`, `provider` | `rootPath` | Region read from `provider.Region.RegionId` — no need to repeat. |
+| `OracleObjectStorageHubOptions.FromClient(bucketName, ObjectStorageClient, regionId, namespace, rootPath?)` | `bucketName`, `client`, `regionId`, `namespace` | `rootPath` | Reuse an existing client. **`regionId` and `namespace` both required** (no auto-resolution path). Caller keeps ownership; hub disposal is a no-op. |
 
 When `rootPath` is not empty the factory ensures the prefix marker exists before returning.
 
 ```csharp
 // Default ~/.oci/config + DEFAULT profile
 var hub = await OracleObjectStorageFileHub.CreateAsync(
-    OciHubOptions.FromConfigFile("reports", rootPath: "archive/2026"));
+    OracleObjectStorageHubOptions.FromConfigFile("reports", rootPath: "archive/2026"));
 
 // Custom profile
 var hub = OracleObjectStorageFileHub.Create(
-    OciHubOptions.FromConfigFile("reports", profile: "prod"));
+    OracleObjectStorageHubOptions.FromConfigFile("reports", profile: "prod"));
 
 // Explicit provider
 var hub = await OracleObjectStorageFileHub.CreateAsync(
-    OciHubOptions.FromProvider(
+    OracleObjectStorageHubOptions.FromProvider(
         "reports",
         new InstancePrincipalsAuthenticationDetailsProviderBuilder().Build(),
         regionId: "sa-saopaulo-1",
@@ -50,7 +50,7 @@ var hub = await OracleObjectStorageFileHub.CreateAsync(
 
 // Reuse a pre-configured client
 var hub = OracleObjectStorageFileHub.Create(
-    OciHubOptions.FromClient(
+    OracleObjectStorageHubOptions.FromClient(
         "reports",
         existingObjectStorageClient,
         regionId:  "sa-saopaulo-1",
@@ -59,10 +59,10 @@ var hub = OracleObjectStorageFileHub.Create(
 
 ### Retry configuration (`RetryConfiguration`)
 
-The OCI SDK does not retry by default — every 429/5xx surfaces immediately. When the hub creates its own client (config-file / `FromProvider` strategies), `OciHubOptions.RetryConfiguration` passes a retry strategy through to it; the hub pins nothing when it is null. Pass `RetryConfiguration.DefaultRetryConfiguration` to enable the SDK's standard backoff. Mutually exclusive with `Client` — an external client already carries its own configuration.
+The OCI SDK does not retry by default — every 429/5xx surfaces immediately. When the hub creates its own client (config-file / `FromProvider` strategies), `OracleObjectStorageHubOptions.RetryConfiguration` passes a retry strategy through to it; the hub pins nothing when it is null. Pass `RetryConfiguration.DefaultRetryConfiguration` to enable the SDK's standard backoff. Mutually exclusive with `Client` — an external client already carries its own configuration.
 
 ```csharp
-var hub = await OracleObjectStorageFileHub.CreateAsync(new OciHubOptions
+var hub = await OracleObjectStorageFileHub.CreateAsync(new OracleObjectStorageHubOptions
 {
     BucketName = "reports",
     Profile = "prod",
@@ -70,7 +70,7 @@ var hub = await OracleObjectStorageFileHub.CreateAsync(new OciHubOptions
 });
 ```
 
-> The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(OciHubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
+> The legacy positional factories on the hub class — `OracleObjectStorageFileHub.FromConfigFile`, `FromProvider`, `FromClient` (and their `*Async` siblings) — were **removed in 2.0**. Use `Create(OracleObjectStorageHubOptions.FromX(...))`; the options builder makes the argument order explicit and avoids the silent-swap footgun of the old positional pairs.
 
 ## Interface
 
@@ -104,7 +104,7 @@ hub.Root.DirectoryExists("foo");   // 1 LIST(prefix/foo/, limit=1)
 - `DirectoryExists(name)` — single `ListObjects(prefix/name/, limit=1)`. Covers both marker-backed and implicit prefixes (no marker, but child keys exist) in one call.
 - `dir.Exists()` and `TryOpenDirectory(name)` use the same single-LIST probe.
 
-Callers that want either should call both — see [API → DirectoryEntry](API#filedirectory).
+Callers that want either should call both — see [API → DirectoryEntry](API#directoryentry).
 
 ## Lazy stubs (zero-call open-or-create)
 
@@ -158,7 +158,7 @@ if (hub.Root.TryOpenFile("reports/2026/q1.pdf", out var existing))
 
 The driver never makes a request that isn't strictly needed. The rules:
 
-- `OpenFile(name, true)` / `OpenDirectory(name, true)` / nested-path `CreateFile("a/b/c.txt")` / `CreateDirectory("a/b/c")` (in `Direct` mode) **never create intermediate markers**. Result: a single `PutObject` for the leaf; everything else is virtual.
+- `OpenFile(name, true)` / `OpenDirectory(name, true)` / nested-path `CreateFile("a/b/c.txt")` / `CreateDirectory("a/b/c")` **never create intermediate markers**. Result: a single `PutObject` for the leaf; everything else is virtual.
 - `FileExists(name)`: 1 HEAD.
 - `DirectoryExists(name)` / `dir.Exists()` / `TryOpenDirectory(name)`: single `LIST(prefix, limit=1)`.
 - `CopyAllObjects` (`dir.CopyTo` / `dir.MoveTo` / `dir.Rename`): no post-loop marker enforcement. If the source had a marker it's copied along; if not, the destination prefix stays implicit.
@@ -356,7 +356,7 @@ Practical implications:
 
 - **Cost grows linearly with object count.** A prefix with 100 000 files becomes 100 001 `DeleteObject` calls + at least 100 `ListObjects` pages. The bill scales with the size of the directory, not with the work you intended.
 - **Latency grows linearly too.** Calls are issued sequentially; expect minutes-to-hours for large prefixes.
-- **Throttling.** OCI may return 429 / 503 when delete velocity is too high. The OCI SDK does not retry by default, so failures surface immediately unless you opt in via `OciHubOptions.RetryConfiguration` (or configure your external client); once retries are exhausted the operation surfaces the failure (see partial-failure section below).
+- **Throttling.** OCI may return 429 / 503 when delete velocity is too high. The OCI SDK does not retry by default, so failures surface immediately unless you opt in via `OracleObjectStorageHubOptions.RetryConfiguration` (or configure your external client); once retries are exhausted the operation surfaces the failure (see partial-failure section below).
 
 If you need to wipe a large prefix, prefer one of these out-of-band paths instead of `dir.Delete()`:
 
@@ -394,7 +394,7 @@ The same applies to the cleanup phase of `dir.Rename` and `dir.MoveTo` — when 
 
 ### Write stream (`GetWriteStream` / `GetWriteStreamAsync`) — single PUT, spills to multipart
 
-Writes are buffered in memory up to the configured threshold (32 MiB by default). Payloads that stay under it commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** using configurable parts (64 MiB by default). Configure the hub with `OciHubOptions.Multipart = new MultipartStreamOptions(threshold, partSize)`, or override one write with `OciWriteOptions.Multipart`. Implications:
+Writes are buffered in memory up to the configured threshold (32 MiB by default). Payloads that stay under it commit as a single `PutObject`; past it, the stream transparently **spills into a multipart upload** using configurable parts (64 MiB by default). Configure the hub with `OracleObjectStorageHubOptions.Multipart = new MultipartStreamOptions(threshold, partSize)`, or override one write with `OciWriteOptions.Multipart`. Implications:
 
 - **Payloads within the threshold (32 MiB by default)**: single `PutObject`; `Flush` is the commit — calling `Flush` mid-write issues the `PutObject` and the stream stays open for more writes (each subsequent `Flush` fires another `PutObject` that overwrites the object).
 - **Payloads past the threshold**: multipart under the hood with a bounded part buffer (64 MiB by default). After the spill, `Flush` is a no-op (OCI cannot append; the object materializes at `CommitMultipartUpload` on dispose) and an error during writes fires `AbortMultipartUpload` so no orphan parts are billed. OCI permits at most 10,000 parts; increase `PartSize` for objects beyond roughly 625 GiB with the default.
@@ -439,7 +439,7 @@ The signed flow (`IMultipartUploadSignable`, per-part presigned URLs) is **not**
 ```csharp
 services.AddFileHub<IOracleObjectStorageFileHub>(sp =>
     OracleObjectStorageFileHub.Create(
-        OciHubOptions.FromConfigFile("reports", rootPath: "archive/2026")));
+        OracleObjectStorageHubOptions.FromConfigFile("reports", rootPath: "archive/2026")));
 ```
 
 For multiple buckets, use named hubs — see [Dependency Injection](Dependency-Injection).
